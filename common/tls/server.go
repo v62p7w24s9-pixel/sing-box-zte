@@ -10,6 +10,8 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	aTLS "github.com/sagernet/sing/common/tls"
+
+	"zte/zx279133sec"
 )
 
 type ServerOptions struct {
@@ -54,6 +56,9 @@ func ServerHandshake(ctx context.Context, conn net.Conn, config ServerConfig) (C
 	tlsConn, err := aTLS.ServerHandshake(ctx, conn, config)
 	if err != nil {
 		return nil, err
+	}
+	if _, isKTLS := config.(*KTlSServerConfig); !isKTLS {
+		_ = zx279133sec.UpgradeTLSConn(tlsConn)
 	}
 	readWaitConn, err := badtls.NewReadWaitConn(tlsConn)
 	if err == nil {

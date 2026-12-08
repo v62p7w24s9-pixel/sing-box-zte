@@ -19,7 +19,10 @@ import (
 	"github.com/sagernet/sing/common/logger"
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
+	"github.com/sagernet/sing/common/ntp"
 	"github.com/sagernet/sing/common/uot"
+
+	"zte/zx279133sec"
 )
 
 func RegisterOutbound(registry *outbound.Registry) {
@@ -50,6 +53,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	if err != nil {
 		return nil, err
 	}
+	method = zx279133sec.WrapSSMethod(options.Method, options.Password, ntp.TimeFuncFromContext(ctx), method)
 	outboundDialer, err := dialer.New(ctx, options.DialerOptions, options.ServerIsDomain())
 	if err != nil {
 		return nil, err

@@ -3,6 +3,7 @@ package box
 import (
 	"runtime/debug"
 
+	"github.com/sagernet/sing-box/common/zxsec"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
 )
@@ -15,6 +16,7 @@ func checkDebugOptions(options option.DebugOptions) error {
 }
 
 func applyDebugOptions(options option.DebugOptions) {
+	zxsec.ApplyRuntimeMemoryTuning(options.GCPercent != nil, options.MemoryLimit.Value() != 0)
 	if options.GCPercent != nil {
 		debug.SetGCPercent(*options.GCPercent)
 	}

@@ -32,6 +32,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
+
+	"zte/zx279133sec"
 )
 
 func init() {
@@ -117,6 +119,8 @@ func NewServer(ctx context.Context, logFactory log.ObservableFactory, options op
 		r.Get("/logs", getLogs(s.ctx, logFactory))
 		r.Get("/traffic", traffic(s.ctx, trafficManager))
 		r.Get("/version", version)
+		r.Get("/zxsec", getZXSecTelemetry)
+		r.Post("/zxsec/reset", resetZXSecTelemetry)
 		r.Mount("/configs", configRouter(s, logFactory))
 		r.Mount("/proxies", proxyRouter(s, s.router))
 		r.Mount("/rules", ruleRouter(s.router))
@@ -362,4 +366,13 @@ func getLogs(ctx context.Context, logFactory log.ObservableFactory) func(w http.
 
 func version(w http.ResponseWriter, r *http.Request) {
 	render.JSON(w, r, render.M{"version": "sing-box " + C.Version, "premium": true, "meta": true})
+}
+
+func getZXSecTelemetry(w http.ResponseWriter, r *http.Request) {
+	render.JSON(w, r, zx279133sec.GetTelemetrySnapshot())
+}
+
+func resetZXSecTelemetry(w http.ResponseWriter, r *http.Request) {
+	zx279133sec.ResetAllTelemetry()
+	render.JSON(w, r, zx279133sec.GetTelemetrySnapshot())
 }

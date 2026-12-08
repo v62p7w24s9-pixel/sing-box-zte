@@ -27,6 +27,8 @@ import (
 	"github.com/sagernet/sing/service"
 
 	"go4.org/netipx"
+
+	"zte/zx279133sec"
 )
 
 func RegisterInbound(registry *inbound.Registry) {
@@ -497,6 +499,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 		if err != nil {
 			return E.Cause(err, "starting TUN interface")
 		}
+		zx279133sec.NotifyApplyConfig(true, t.tunOptions.Name)
 		if t.autoRedirect != nil {
 			scope.Add(t.autoRedirect.Close)
 			monitor.Start("initialize auto-redirect")

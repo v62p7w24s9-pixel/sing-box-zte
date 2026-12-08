@@ -1,4 +1,4 @@
-//go:build !with_usbip || !(linux || (darwin && cgo) || windows)
+//go:build !with_zxsec_slim && (!with_usbip || !(linux || (darwin && cgo) || windows))
 
 package main
 

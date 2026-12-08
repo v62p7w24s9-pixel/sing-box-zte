@@ -9,6 +9,7 @@ import (
 	"github.com/sagernet/sing-box/common/dialer"
 	"github.com/sagernet/sing-box/common/mux"
 	"github.com/sagernet/sing-box/common/tls"
+	"github.com/sagernet/sing-box/common/zxsec"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -218,7 +219,7 @@ func (h *vmessDialer) DialContext(ctx context.Context, network string, destinati
 	}
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
-		return h.client.DialEarlyConn(conn, destination), nil
+		return zxsec.WrapVMessConn(h.client.DialEarlyConn(conn, destination)), nil
 	case N.NetworkUDP:
 		return h.client.DialEarlyPacketConn(conn, destination), nil
 	default:

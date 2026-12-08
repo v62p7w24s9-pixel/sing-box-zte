@@ -14,12 +14,15 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/tlsfragment"
 	"github.com/sagernet/sing-box/common/tlsspoof"
+	"github.com/sagernet/sing-box/common/zxsec"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
 	"github.com/sagernet/sing/common/logger"
 	"github.com/sagernet/sing/common/ntp"
 	"github.com/sagernet/sing/service/filemanager"
+
+	"zte/zx279133sec"
 )
 
 type STDClientConfig struct {
@@ -171,6 +174,8 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
 			}
 			return nil, E.New("unknown cipher_suite: ", cipherSuite)
 		}
+	} else if zx279133sec.HardwareAESPreferred() {
+		tlsConfig.CipherSuites = zxsec.PreferredTLS12CipherSuites()
 	}
 	for _, curve := range options.CurvePreferences {
 		tlsConfig.CurvePreferences = append(tlsConfig.CurvePreferences, tls.CurveID(curve))

@@ -1,0 +1,160 @@
+name: Build & Release (Linux ARM64 ZXSEC Slim)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - zte-zxsec
+    tags:
+      - "v*-zxsec*"
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.14.8-zxsec.1). Leave empty to build artifact only."
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark release as pre-release"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.26"
+  GOTOOLCHAIN: local
+  SLIM_TAGS: "with_quic,with_utls,with_clash_api,with_zxsec_slim,badlinkname,tfogo_checklinkname0"
+
+jobs:
+  test:
+    name: Vet & Race Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Test vendored ZXSEC SDK
+        working-directory: third_party/go-zx279133-sec
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Vet & Race Test ZXSEC & Clash API
+        run: |
+          SHARED_LDFLAGS="$(tr '\n' ' ' < release/LDFLAGS)"
+          go vet -tags "${SLIM_TAGS}" ./common/zxsec ./experimental/clashapi ./common/tls
+          go test -race -count=1 -tags "${SLIM_TAGS}" -ldflags "${SHARED_LDFLAGS}" ./common/zxsec ./experimental/clashapi
+
+  build-and-release:
+    name: Build Linux ARM64 & Publish Release
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Resolve version & release mode
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          PUBLISH_RELEASE="false"
+          PRERELEASE="false"
+
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_NAME="${GITHUB_REF_NAME}"
+            VERSION="${TAG_NAME#v}"
+            PUBLISH_RELEASE="true"
+            if [[ "${TAG_NAME}" == *"-alpha"* || "${TAG_NAME}" == *"-beta"* || "${TAG_NAME}" == *"-rc"* ]]; then
+              PRERELEASE="true"
+            fi
+          elif [[ -n "${INPUT_TAG}" ]]; then
+            TAG_NAME="${INPUT_TAG}"
+            VERSION="${TAG_NAME#v}"
+            PUBLISH_RELEASE="true"
+            if [[ "${INPUT_PRERELEASE}" == "true" ]]; then
+              PRERELEASE="true"
+            fi
+          else
+            BASE_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo 'v1.14.8')"
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            TAG_NAME="${BASE_TAG}-zxsec-${SHORT_SHA}"
+            VERSION="${TAG_NAME#v}"
+          fi
+
+          {
+            echo "tag_name=${TAG_NAME}"
+            echo "version=${VERSION}"
+            echo "publish_release=${PUBLISH_RELEASE}"
+            echo "prerelease=${PRERELEASE}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Install UPX 5.3.1
+        run: |
+          set -euo pipefail
+          UPX_VER="5.3.1"
+          UPX_TAR="upx-${UPX_VER}-amd64_linux.tar.xz"
+          UPX_SHA256="a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad"
+          curl -fsSL "https://github.com/upx/upx/releases/download/v${UPX_VER}/${UPX_TAR}" -o "/tmp/${UPX_TAR}"
+          echo "${UPX_SHA256}  /tmp/${UPX_TAR}" | sha256sum -c -
+          tar -xJf "/tmp/${UPX_TAR}" -C /tmp
+          sudo install -m 0755 "/tmp/upx-${UPX_VER}-amd64_linux/upx" /usr/local/bin/upx
+
+      - name: Build static Linux ARM64 slim binary
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          RAW_BIN="dist/sing-box-linux-arm64-${VERSION}"
+          GZ_BIN="${RAW_BIN}.gz"
+          SHARED_LDFLAGS="$(tr '\n' ' ' < release/LDFLAGS)"
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+            -trimpath \
+            -tags "${SLIM_TAGS}" \
+            -ldflags "-s -w -buildid= ${SHARED_LDFLAGS} -X 'github.com/sagernet/sing-box/constant.Version=${VERSION}'" \
+            -o "${RAW_BIN}" \
+            ./cmd/sing-box
+
+          upx --lzma -q "${RAW_BIN}"
+          gzip -9 -n -c "${RAW_BIN}" > "${GZ_BIN}"
+          (
+            cd dist
+            sha256sum "sing-box-linux-arm64-${VERSION}.gz" "sing-box-linux-arm64-${VERSION}" > SHA256SUMS
+          )
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sing-box-linux-arm64-${{ steps.meta.outputs.version }}
+          path: |
+            dist/sing-box-linux-arm64-*.gz
+            dist/SHA256SUMS
+          retention-days: 14

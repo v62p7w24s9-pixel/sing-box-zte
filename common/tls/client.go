@@ -17,6 +17,8 @@ import (
 	M "github.com/sagernet/sing/common/metadata"
 	N "github.com/sagernet/sing/common/network"
 	aTLS "github.com/sagernet/sing/common/tls"
+
+	"zte/zx279133sec"
 )
 
 var (
@@ -113,6 +115,9 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
 	if err != nil {
 		return nil, err
 	}
+	if _, isKTLS := config.(*KTLSClientConfig); !isKTLS {
+		_ = zx279133sec.UpgradeTLSConn(tlsConn)
+	}
 	readWaitConn, err := badtls.NewReadWaitConn(tlsConn)
 	if err == nil {
 		return readWaitConn, nil
@@ -180,6 +185,9 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
 			conn.Close()
 		}
 		return nil, err
+	}
+	if _, isKTLS := config.(*KTLSClientConfig); !isKTLS {
+		_ = zx279133sec.UpgradeTLSConn(tlsConn)
 	}
 	return tlsConn, nil
 }

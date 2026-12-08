@@ -1,3 +1,5 @@
+//go:build !with_zxsec_slim
+
 package main
 
 import (

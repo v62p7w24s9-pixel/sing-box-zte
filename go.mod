@@ -197,4 +197,7 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20251202230838-ff82c1b0f217 // indirect
 	lukechampine.com/blake3 v1.3.0 // indirect
 	zombiezen.com/go/capnproto2 v2.18.2+incompatible // indirect
+	zte/zx279133sec v0.0.0
 )
+
+replace zte/zx279133sec => ./third_party/go-zx279133-sec

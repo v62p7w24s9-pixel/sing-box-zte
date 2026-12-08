@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !with_zxsec_slim && (!windows)
 
 package main
 
