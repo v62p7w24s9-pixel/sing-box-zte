@@ -16,6 +16,7 @@ import (
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/common/tlsfragment"
 	"github.com/sagernet/sing-box/common/tlsspoof"
+	"github.com/sagernet/sing-box/common/zxsec"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	"github.com/sagernet/sing/common"
@@ -23,6 +24,8 @@ import (
 	"github.com/sagernet/sing/common/logger"
 	"github.com/sagernet/sing/common/ntp"
 	"github.com/sagernet/sing/service/filemanager"
+
+	"zte/zx279133sec"
 
 	utls "github.com/metacubex/utls"
 	"golang.org/x/net/http2"
@@ -268,6 +271,8 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 			}
 			return nil, E.New("unknown cipher_suite: ", cipherSuite)
 		}
+	} else if zx279133sec.HardwareAESPreferred() {
+		tlsConfig.CipherSuites = zxsec.PreferredTLS12CipherSuites()
 	}
 	var certificate []byte
 	if len(options.Certificate) > 0 {

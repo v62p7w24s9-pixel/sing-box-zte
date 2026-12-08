@@ -413,3 +413,58 @@ func TestZXSecAdaptiveMemoryTuning(t *testing.T) {
 		})
 	}
 }
+
+func TestZXSecVMessDelayedWriterAndEmptyWrite(t *testing.T) {
+	be := installMockBackend(t)
+
+	key16 := bytes.Repeat([]byte{0x66}, 16)
+	txGCM, err := newSoftwareAESGCM(key16)
+	if err != nil {
+		t.Fatalf("txGCM: %v", err)
+	}
+
+	c1, c2 := net.Pipe()
+	defer c2.Close()
+	// Start with writer == nil (simulating early wrapper before handshake write)
+	vmessRaw := &fakeVMessStreamConn{
+		Conn:   c1,
+		writer: nil,
+	}
+	wrapped := WrapVMessConn(bufio.NewExtendedConn(vmessRaw))
+
+	go func() {
+		buf := make([]byte, 64)
+		for {
+			if _, rErr := c2.Read(buf); rErr != nil {
+				return
+			}
+		}
+	}()
+
+	// 1. Empty write & pre-handshake write while writer is still nil must NOT permanently latch txChecked
+	if _, err := wrapped.Write(nil); err != nil {
+		t.Fatalf("empty write: %v", err)
+	}
+	if _, err := wrapped.Write([]byte("pre")); err != nil {
+		t.Fatalf("pre write: %v", err)
+	}
+
+	// 2. Now sing-vmess initializes writer AEAD on real payload
+	txHolder := &fakeVMessCipherHolder{cipher: txGCM}
+	vmessRaw.writer = txHolder
+	if _, err := wrapped.Write([]byte("post-handshake-payload")); err != nil {
+		t.Fatalf("post write: %v", err)
+	}
+
+	if _, ok := txHolder.cipher.(*trackedZXSecAEAD); !ok {
+		t.Fatalf("BUG-R1-03 regression: delayed VMess writer failed to upgrade, got %T", txHolder.cipher)
+	}
+	if currentZXSecStats().ActiveSessions != 1 {
+		t.Fatalf("expected 1 active session, got %d", currentZXSecStats().ActiveSessions)
+	}
+	_ = wrapped.Close()
+	if currentZXSecStats().ActiveSessions != 0 || be.active.Load() != 0 {
+		t.Fatalf("session leak after Close: stats=%d backend=%d", currentZXSecStats().ActiveSessions, be.active.Load())
+	}
+}
+

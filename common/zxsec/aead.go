@@ -841,44 +841,78 @@ func WrapVMessConn(conn N.ExtendedConn) N.ExtendedConn {
 
 type zxsecVMessConn struct {
 	N.ExtendedConn
-	tracker     *zxsecConnAEADTracker
-	rxChecked   atomic.Bool
-	txChecked   atomic.Bool
-	closed      atomic.Bool
+	tracker   *zxsecConnAEADTracker
+	rxMu      sync.Mutex
+	txMu      sync.Mutex
+	rxChecked atomic.Bool
+	txChecked atomic.Bool
+	rxTries   uint8
+	txTries   uint8
+	closed    atomic.Bool
 }
 
 func (c *zxsecVMessConn) Upstream() any {
 	return c.ExtendedConn
 }
 
+func (c *zxsecVMessConn) maybeUpgradeRX() {
+	if c.closed.Load() || c.rxChecked.Load() {
+		return
+	}
+	c.rxMu.Lock()
+	defer c.rxMu.Unlock()
+	if c.closed.Load() || c.rxChecked.Load() {
+		return
+	}
+	c.rxTries++
+	if upgradeVMessHalf(c.ExtendedConn, "reader", c.tracker) || c.rxTries >= 4 {
+		c.rxChecked.Store(true)
+	}
+}
+
+func (c *zxsecVMessConn) maybeUpgradeTX() {
+	if c.closed.Load() || c.txChecked.Load() {
+		return
+	}
+	c.txMu.Lock()
+	defer c.txMu.Unlock()
+	if c.closed.Load() || c.txChecked.Load() {
+		return
+	}
+	c.txTries++
+	if upgradeVMessHalf(c.ExtendedConn, "writer", c.tracker) || c.txTries >= 4 {
+		c.txChecked.Store(true)
+	}
+}
+
 func (c *zxsecVMessConn) Read(p []byte) (int, error) {
 	n, err := c.ExtendedConn.Read(p)
-	if n > 0 && !c.closed.Load() && c.rxChecked.CompareAndSwap(false, true) {
-		upgradeVMessHalf(c.ExtendedConn, "reader", c.tracker)
+	if n > 0 {
+		c.maybeUpgradeRX()
 	}
 	return n, err
 }
 
 func (c *zxsecVMessConn) ReadBuffer(buffer *buf.Buffer) error {
 	err := c.ExtendedConn.ReadBuffer(buffer)
-	if err == nil && !c.closed.Load() && c.rxChecked.CompareAndSwap(false, true) {
-		upgradeVMessHalf(c.ExtendedConn, "reader", c.tracker)
+	if err == nil && buffer != nil && buffer.Len() > 0 {
+		c.maybeUpgradeRX()
 	}
 	return err
 }
 
 func (c *zxsecVMessConn) Write(p []byte) (int, error) {
 	n, err := c.ExtendedConn.Write(p)
-	if err == nil && !c.closed.Load() && c.txChecked.CompareAndSwap(false, true) {
-		upgradeVMessHalf(c.ExtendedConn, "writer", c.tracker)
+	if err == nil && n > 0 {
+		c.maybeUpgradeTX()
 	}
 	return n, err
 }
 
 func (c *zxsecVMessConn) WriteBuffer(buffer *buf.Buffer) error {
 	err := c.ExtendedConn.WriteBuffer(buffer)
-	if err == nil && !c.closed.Load() && c.txChecked.CompareAndSwap(false, true) {
-		upgradeVMessHalf(c.ExtendedConn, "writer", c.tracker)
+	if err == nil {
+		c.maybeUpgradeTX()
 	}
 	return err
 }
@@ -890,9 +924,16 @@ func (c *zxsecVMessConn) Close() error {
 	return err
 }
 
-func upgradeVMessHalf(root any, fieldName string, tr *zxsecConnAEADTracker) {
+func isSingBufioWrapperType(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	return strings.HasPrefix(t.PkgPath(), "github.com/sagernet/sing/common/bufio")
+}
+
+func upgradeVMessHalf(root any, fieldName string, tr *zxsecConnAEADTracker) bool {
 	if root == nil || tr == nil {
-		return
+		return false
 	}
 	cur := root
 	for depth := 0; cur != nil && depth < 6; depth++ {
@@ -904,30 +945,35 @@ func upgradeVMessHalf(root any, fieldName string, tr *zxsecConnAEADTracker) {
 			}
 			rv = rv.Elem()
 		}
-		if rv.IsValid() && rv.Kind() == reflect.Struct && rv.CanAddr() {
+		if rv.IsValid() && rv.Kind() == reflect.Struct && rv.CanAddr() && !isSingBufioWrapperType(rv.Type()) {
 			if f, ok := rv.Type().FieldByName(fieldName); ok {
 				fieldPtr := unsafe.Add(rv.Addr().UnsafePointer(), f.Offset)
 				fv := reflect.NewAt(f.Type, fieldPtr).Elem()
 				if fv.IsValid() && ((fv.Kind() != reflect.Interface && fv.Kind() != reflect.Ptr) || !fv.IsNil()) {
 					upgradeNestedAEADCiphers(fv.Interface(), tr, 0)
+					return true
 				}
-				return
+				return false
 			}
 		}
 		up, ok := cur.(interface{ Upstream() any })
 		if !ok {
-			return
+			return false
 		}
 		next := up.Upstream()
 		if next == nil || next == cur {
-			return
+			return false
 		}
 		cur = next
 	}
+	return false
 }
 
 func upgradeNestedAEADCiphers(cur any, tr *zxsecConnAEADTracker, depth int) {
 	if cur == nil || depth > 6 {
+		return
+	}
+	if _, isConn := cur.(net.Conn); isConn && depth > 0 {
 		return
 	}
 	rv := reflect.ValueOf(cur)
@@ -953,7 +999,9 @@ func upgradeNestedAEADCiphers(cur any, tr *zxsecConnAEADTracker, depth int) {
 			} else if cf.Type.Kind() == reflect.Ptr || cf.Type.Kind() == reflect.Interface {
 				fv := reflect.NewAt(cf.Type, unsafe.Add(basePtr, cf.Offset)).Elem()
 				if fv.IsValid() && !fv.IsNil() {
-					upgradeNestedAEADCiphers(fv.Interface(), tr, depth+1)
+					if _, isConn := fv.Interface().(net.Conn); !isConn {
+						upgradeNestedAEADCiphers(fv.Interface(), tr, depth+1)
+					}
 				}
 			}
 		}
@@ -961,7 +1009,9 @@ func upgradeNestedAEADCiphers(cur any, tr *zxsecConnAEADTracker, depth int) {
 	if up, ok := cur.(interface{ Upstream() any }); ok {
 		next := up.Upstream()
 		if next != nil && next != cur {
-			upgradeNestedAEADCiphers(next, tr, depth+1)
+			if _, isConn := next.(net.Conn); !isConn {
+				upgradeNestedAEADCiphers(next, tr, depth+1)
+			}
 		}
 	}
 }

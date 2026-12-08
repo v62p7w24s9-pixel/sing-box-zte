@@ -210,26 +210,40 @@ func (h *vlessDialer) DialContext(ctx context.Context, network string, destinati
 		h.logger.InfoContext(ctx, "outbound connection to ", destination)
 		vlessConn, vErr := h.client.DialEarlyConn(conn, destination)
 		if vErr != nil {
+			common.Close(conn)
 			return nil, vErr
 		}
 		return zxsec.WrapVisionConn(vlessConn, conn), nil
 	case N.NetworkUDP:
 		h.logger.InfoContext(ctx, "outbound packet connection to ", destination)
 		if h.xudp {
-			return h.client.DialEarlyXUDPPacketConn(conn, destination)
+			pConn, pErr := h.client.DialEarlyXUDPPacketConn(conn, destination)
+			if pErr != nil {
+				common.Close(conn)
+				return nil, pErr
+			}
+			return pConn, nil
 		} else if h.packetAddr {
 			if destination.IsDomain() {
+				common.Close(conn)
 				return nil, E.New("packetaddr: domain destination is not supported")
 			}
 			packetConn, err := h.client.DialEarlyPacketConn(conn, M.Socksaddr{Fqdn: packetaddr.SeqPacketMagicAddress})
 			if err != nil {
+				common.Close(conn)
 				return nil, err
 			}
 			return bufio.NewBindPacketConn(packetaddr.NewConn(packetConn, destination), destination), nil
 		} else {
-			return h.client.DialEarlyPacketConn(conn, destination)
+			pConn, pErr := h.client.DialEarlyPacketConn(conn, destination)
+			if pErr != nil {
+				common.Close(conn)
+				return nil, pErr
+			}
+			return pConn, nil
 		}
 	default:
+		common.Close(conn)
 		return nil, E.Extend(N.ErrUnknownNetwork, network)
 	}
 }
@@ -253,17 +267,29 @@ func (h *vlessDialer) ListenPacket(ctx context.Context, destination M.Socksaddr)
 		return nil, err
 	}
 	if h.xudp {
-		return h.client.DialEarlyXUDPPacketConn(conn, destination)
+		pConn, pErr := h.client.DialEarlyXUDPPacketConn(conn, destination)
+		if pErr != nil {
+			common.Close(conn)
+			return nil, pErr
+		}
+		return pConn, nil
 	} else if h.packetAddr {
 		if destination.IsDomain() {
+			common.Close(conn)
 			return nil, E.New("packetaddr: domain destination is not supported")
 		}
-		conn, err := h.client.DialEarlyPacketConn(conn, M.Socksaddr{Fqdn: packetaddr.SeqPacketMagicAddress})
+		pConn, err := h.client.DialEarlyPacketConn(conn, M.Socksaddr{Fqdn: packetaddr.SeqPacketMagicAddress})
 		if err != nil {
+			common.Close(conn)
 			return nil, err
 		}
-		return packetaddr.NewConn(conn, destination), nil
+		return packetaddr.NewConn(pConn, destination), nil
 	} else {
-		return h.client.DialEarlyPacketConn(conn, destination)
+		pConn, pErr := h.client.DialEarlyPacketConn(conn, destination)
+		if pErr != nil {
+			common.Close(conn)
+			return nil, pErr
+		}
+		return pConn, nil
 	}
 }

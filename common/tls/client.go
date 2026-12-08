@@ -122,6 +122,7 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
 	if err == nil {
 		return readWaitConn, nil
 	} else if err != os.ErrInvalid {
+		_ = tlsConn.Close()
 		return nil, err
 	}
 	return tlsConn, nil

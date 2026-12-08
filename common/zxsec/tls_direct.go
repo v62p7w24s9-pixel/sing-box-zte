@@ -965,6 +965,13 @@ func (w *zxsecVisionConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (w *zxsecVisionConn) Close() error {
+	w.txReleased.Store(true)
+	w.rxReleased.Store(true)
+	zx279133sec.ReleaseTLSSession(w.tlsConn, 0)
+	return w.VisionConn.Close()
+}
+
 func (w *zxsecVisionConn) Upstream() any {
 	return w.VisionConn
 }
