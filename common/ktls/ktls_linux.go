@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,6 +49,67 @@ type Support struct {
 	TLS_Version13_KeyUpdate bool
 }
 
+// kernelULPTLSReady detects built-in CONFIG_TLS=y as well as loaded tls.ko (T-01).
+// In Linux net/tls/tls_proc.c, tls_proc_init() unconditionally creates /proc/net/tls_stat
+// regardless of whether CONFIG_TLS is built-in (=y) or modular (=m). We also fall back to
+// /sys/module/tls, tcp_available_ulp, and a temporary SOCK_STREAM TCP_ULP="tls" probe so
+// chroot/container environments without /proc or /sys never trigger false negatives.
+func kernelULPTLSReady() bool {
+	if _, err := os.Stat("/proc/net/tls_stat"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/sys/module/tls"); err == nil {
+		return true
+	}
+	if data, err := os.ReadFile("/proc/sys/net/ipv4/tcp_available_ulp"); err == nil {
+		for _, field := range strings.Fields(string(data)) {
+			if field == "tls" {
+				return true
+			}
+		}
+	}
+	for _, domain := range []int{unix.AF_INET, unix.AF_INET6} {
+		fd, err := unix.Socket(domain, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			continue
+		}
+		err = syscall.SetsockoptString(fd, unix.SOL_TCP, unix.TCP_ULP, "tls")
+		_ = unix.Close(fd)
+		if err == nil || errors.Is(err, unix.ENOTCONN) {
+			return true
+		}
+	}
+	return false
+}
+
+func setsockoptBytes(rawConn syscall.RawConn, level, opt int, val []byte) error {
+	if len(val) == 0 {
+		return os.ErrInvalid
+	}
+	return control.Raw(rawConn, func(fd uintptr) error {
+		_, _, errno := syscall.Syscall6(
+			syscall.SYS_SETSOCKOPT,
+			fd,
+			uintptr(level),
+			uintptr(opt),
+			uintptr(unsafe.Pointer(&val[0])),
+			uintptr(len(val)),
+			0,
+		)
+		runtime.KeepAlive(&val[0])
+		if errno != 0 {
+			return errno
+		}
+		return nil
+	})
+}
+
+func isNonFatalHintErrno(err error) bool {
+	return errors.Is(err, unix.ENOPROTOOPT) ||
+		errors.Is(err, unix.EOPNOTSUPP) ||
+		errors.Is(err, unix.EINVAL)
+}
+
 var KernelSupport = sync.OnceValues(func() (*Support, error) {
 	var uname unix.Utsname
 	err := unix.Uname(&uname)
@@ -56,9 +118,6 @@ var KernelSupport = sync.OnceValues(func() (*Support, error) {
 	}
 
 	kernelVersion := badversion.Parse(strings.Trim(string(uname.Release[:]), "\x00"))
-	if err != nil {
-		return nil, err
-	}
 	var support Support
 	switch {
 	case kernelVersion.GreaterThanOrEqual(badversion.Version{Major: 6, Minor: 14}):
@@ -94,17 +153,17 @@ var KernelSupport = sync.OnceValues(func() (*Support, error) {
 		support.TLS = true
 	}
 
-	if support.TLS && support.TLS_Version13 {
-		_, err := os.Stat("/sys/module/tls")
-		if err != nil {
-			if os.Getuid() == 0 {
-				output, err := shell.Exec("modprobe", "tls").Read()
-				if err != nil {
-					return nil, E.Extend(E.Cause(err, "modprobe tls"), output)
+	if support.TLS && support.TLS_Version13 && !kernelULPTLSReady() {
+		if os.Getuid() == 0 {
+			output, modErr := shell.Exec("modprobe", "tls").Read()
+			if !kernelULPTLSReady() {
+				if modErr != nil {
+					return nil, E.Extend(E.Cause(modErr, "modprobe tls"), output)
 				}
-			} else {
-				return nil, E.New("ktls: kernel TLS module not loaded")
+				return nil, E.New("ktls: kernel TLS ULP unavailable after modprobe")
 			}
+		} else {
+			return nil, E.New("ktls: kernel TLS ULP unavailable")
 		}
 	}
 
@@ -124,41 +183,75 @@ func Load() error {
 
 func (c *Conn) setupKernel(txOffload, rxOffload bool) error {
 	if !txOffload && !rxOffload {
-		return os.ErrInvalid
+		return WrapFallback(os.ErrInvalid)
 	}
 	support, err := KernelSupport()
 	if err != nil {
-		return E.Cause(err, "check availability")
+		return WrapFallback(E.Cause(err, "check availability"))
 	}
 	if !support.TLS || !support.TLS_Version13 {
-		return E.New("kernel does not support TLS 1.3")
+		return WrapFallback(E.New("kernel does not support TLS 1.3"))
 	}
+
+	// Lock order MUST strictly follow c.in.Lock() -> c.out.Lock() (matching crypto/tls and zxsec).
+	c.rawConn.In.Lock()
 	c.rawConn.Out.Lock()
-	defer c.rawConn.Out.Unlock()
+	defer func() {
+		c.rawConn.Out.Unlock()
+		c.rawConn.In.Unlock()
+	}()
+
+	var txCrypto, rxCrypto kernelCrypto
+	defer func() {
+		if txCrypto != nil {
+			txCrypto.Zero()
+		}
+		if rxCrypto != nil {
+			rxCrypto.Zero()
+		}
+	}()
+
+	if txOffload {
+		txCrypto = kernelCipher(support, c.rawConn.Out, *c.rawConn.CipherSuite, false)
+		if txCrypto == nil {
+			return WrapFallback(E.New("unsupported TX cipher suite"))
+		}
+	}
+	if rxOffload {
+		rxCrypto = kernelCipher(support, c.rawConn.In, *c.rawConn.CipherSuite, true)
+		if rxCrypto == nil {
+			if !txOffload {
+				return WrapFallback(E.New("unsupported RX cipher suite"))
+			}
+			rxOffload = false
+		}
+	}
+
 	err = control.Raw(c.rawSyscallConn, func(fd uintptr) error {
-		return syscall.SetsockoptString(int(fd), unix.SOL_TCP, unix.TCP_ULP, "tls")
+		ulpErr := syscall.SetsockoptString(int(fd), unix.SOL_TCP, unix.TCP_ULP, "tls")
+		if errors.Is(ulpErr, unix.EEXIST) || errors.Is(ulpErr, unix.EBUSY) {
+			return nil
+		}
+		return ulpErr
 	})
 	if err != nil {
-		return os.NewSyscallError("setsockopt", err)
+		return WrapFallback(os.NewSyscallError("setsockopt(TCP_ULP)", err))
 	}
 
 	if txOffload {
-		txCrypto := kernelCipher(support, c.rawConn.Out, *c.rawConn.CipherSuite, false)
-		if txCrypto == nil {
-			return E.New("unsupported cipher suite")
-		}
-		err = control.Raw(c.rawSyscallConn, func(fd uintptr) error {
-			return syscall.SetsockoptString(int(fd), unix.SOL_TLS, TLS_TX, txCrypto.String())
-		})
+		err = setsockoptBytes(c.rawSyscallConn, unix.SOL_TLS, TLS_TX, txCrypto.Bytes())
+		txCrypto.Zero()
 		if err != nil {
-			return err
+			// Neither TLS_TX nor TLS_RX has been committed; tls_prots[BASE][BASE]
+			// delegates directly to tcp_prot, so userspace tls.Conn remains 100% usable.
+			return WrapFallback(os.NewSyscallError("setsockopt(TLS_TX)", err))
 		}
 		if support.TLS_TX_ZEROCOPY {
-			err = control.Raw(c.rawSyscallConn, func(fd uintptr) error {
+			hintErr := control.Raw(c.rawSyscallConn, func(fd uintptr) error {
 				return syscall.SetsockoptInt(int(fd), unix.SOL_TLS, TLS_TX_ZEROCOPY_RO, 1)
 			})
-			if err != nil {
-				return err
+			if hintErr != nil && !isNonFatalHintErrno(hintErr) {
+				c.logger.DebugContext(c.ctx, "ktls: TLS_TX_ZEROCOPY_RO not applied: ", hintErr)
 			}
 		}
 		c.kernelTx = true
@@ -166,22 +259,22 @@ func (c *Conn) setupKernel(txOffload, rxOffload bool) error {
 	}
 
 	if rxOffload {
-		rxCrypto := kernelCipher(support, c.rawConn.In, *c.rawConn.CipherSuite, true)
-		if rxCrypto == nil {
-			return E.New("unsupported cipher suite")
-		}
-		err = control.Raw(c.rawSyscallConn, func(fd uintptr) error {
-			return syscall.SetsockoptString(int(fd), unix.SOL_TLS, TLS_RX, rxCrypto.String())
-		})
+		err = setsockoptBytes(c.rawSyscallConn, unix.SOL_TLS, TLS_RX, rxCrypto.Bytes())
+		rxCrypto.Zero()
 		if err != nil {
-			return err
+			if !c.kernelTx {
+				return WrapFallback(os.NewSyscallError("setsockopt(TLS_RX)", err))
+			}
+			// TLS_TX is already active in kernel PD0; degrade gracefully to PD0 TX + userspace/PD1 RX.
+			c.logger.WarnContext(c.ctx, "ktls: TLS_RX attach failed, keeping kernel TX + userspace RX: ", err)
+			return nil
 		}
 		if *c.rawConn.Vers >= tls.VersionTLS13 && support.TLS_RX_NOPADDING {
-			err = control.Raw(c.rawSyscallConn, func(fd uintptr) error {
+			hintErr := control.Raw(c.rawSyscallConn, func(fd uintptr) error {
 				return syscall.SetsockoptInt(int(fd), unix.SOL_TLS, TLS_RX_EXPECT_NO_PAD, 1)
 			})
-			if err != nil {
-				return err
+			if hintErr != nil && !isNonFatalHintErrno(hintErr) {
+				c.logger.DebugContext(c.ctx, "ktls: TLS_RX_EXPECT_NO_PAD not applied: ", hintErr)
 			}
 		}
 		c.kernelRx = true
@@ -190,7 +283,7 @@ func (c *Conn) setupKernel(txOffload, rxOffload bool) error {
 	return nil
 }
 
-func (c *Conn) resetupTX() (func() error, error) {
+func (c *Conn) checkKernelTXRekeySupport() (*Support, error) {
 	if !c.kernelTx {
 		return nil, nil
 	}
@@ -201,15 +294,19 @@ func (c *Conn) resetupTX() (func() error, error) {
 	if !support.TLS_Version13_KeyUpdate {
 		return nil, errors.New("ktls: kernel does not support rekey")
 	}
+	return support, nil
+}
+
+func (c *Conn) applyResetupTX(support *Support) error {
+	if !c.kernelTx || support == nil {
+		return nil
+	}
 	txCrypto := kernelCipher(support, c.rawConn.Out, *c.rawConn.CipherSuite, false)
 	if txCrypto == nil {
-		return nil, errors.New("ktls: set kernelCipher on unsupported tls session")
+		return errors.New("ktls: set kernelCipher on unsupported tls session")
 	}
-	return func() error {
-		return control.Raw(c.rawSyscallConn, func(fd uintptr) error {
-			return syscall.SetsockoptString(int(fd), unix.SOL_TLS, TLS_TX, txCrypto.String())
-		})
-	}, nil
+	defer txCrypto.Zero()
+	return setsockoptBytes(c.rawSyscallConn, unix.SOL_TLS, TLS_TX, txCrypto.Bytes())
 }
 
 func (c *Conn) resetupRX() error {
@@ -227,9 +324,8 @@ func (c *Conn) resetupRX() error {
 	if rxCrypto == nil {
 		return errors.New("ktls: set kernelCipher on unsupported tls session")
 	}
-	return control.Raw(c.rawSyscallConn, func(fd uintptr) error {
-		return syscall.SetsockoptString(int(fd), unix.SOL_TLS, TLS_RX, rxCrypto.String())
-	})
+	defer rxCrypto.Zero()
+	return setsockoptBytes(c.rawSyscallConn, unix.SOL_TLS, TLS_RX, rxCrypto.Bytes())
 }
 
 func (c *Conn) readKernelRecord() (uint8, []byte, error) {
@@ -258,7 +354,8 @@ func (c *Conn) readKernelRecord() (uint8, []byte, error) {
 	var err error
 	er := c.rawSyscallConn.Read(func(fd uintptr) bool {
 		n, err = recvmsg(int(fd), &msg, 0)
-		return err != unix.EAGAIN || c.pendingRxSplice
+		c.pendingRxSplice = false
+		return err != unix.EAGAIN && err != unix.EWOULDBLOCK
 	})
 	if er != nil {
 		return 0, nil, er
@@ -301,8 +398,10 @@ func (c *Conn) writeKernelRecord(typ uint8, data []byte) (int, error) {
 	cmsg.Type = TLS_SET_RECORD_TYPE
 
 	var iov unix.Iovec
-	iov.Base = &data[0]
-	iov.SetLen(len(data))
+	if len(data) > 0 {
+		iov.Base = &data[0]
+		iov.SetLen(len(data))
+	}
 
 	var msg unix.Msghdr
 	msg.Control = &buffer[0]
@@ -314,7 +413,7 @@ func (c *Conn) writeKernelRecord(typ uint8, data []byte) (int, error) {
 	var err error
 	ew := c.rawSyscallConn.Write(func(fd uintptr) bool {
 		n, err = sendmsg(int(fd), &msg, 0)
-		return err != unix.EAGAIN
+		return err != unix.EAGAIN && err != unix.EWOULDBLOCK
 	})
 	if ew != nil {
 		return 0, ew

@@ -46,6 +46,7 @@ type Outbound struct {
 	transport       adapter.V2RayClientTransport
 	packetAddr      bool
 	xudp            bool
+	zeroSplice      bool
 }
 
 func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.VMessOutboundOptions) (adapter.Outbound, error) {
@@ -59,6 +60,19 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		dialer:     outboundDialer,
 		serverAddr: options.ServerOptions.Build(),
 	}
+	security := options.Security
+	if security == "" {
+		security = "auto"
+	}
+	if security == "auto" && options.TLS != nil && options.TLS.Enabled {
+		security = "zero"
+	}
+	bareTCPZero := (security == "zero" || security == "none") &&
+		options.AlterId == 0 &&
+		common.PtrValueOrDefault(options.Transport).Type == "" &&
+		!common.PtrValueOrDefault(options.Multiplex).Enabled
+	outbound.zeroSplice = bareTCPZero
+
 	if options.TLS != nil {
 		outbound.tlsConfig, err = tls.NewClientWithOptions(tls.ClientOptions{
 			Context:        ctx,
@@ -66,6 +80,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 			ServerAddress:  options.Server,
 			Options:        common.PtrValueOrDefault(options.TLS),
 			DomainResolver: options.DomainResolver,
+			KTLSCompatible: bareTCPZero,
 		})
 		if err != nil {
 			return nil, err
@@ -102,13 +117,6 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 	}
 	if options.AuthenticatedLength {
 		clientOptions = append(clientOptions, vmess.ClientWithAuthenticatedLength())
-	}
-	security := options.Security
-	if security == "" {
-		security = "auto"
-	}
-	if security == "auto" && outbound.tlsConfig != nil {
-		security = "zero"
 	}
 	client, err := vmess.NewClient(options.UUID, security, options.AlterId, clientOptions...)
 	if err != nil {
@@ -198,6 +206,39 @@ func (h *Outbound) ListenPacket(ctx context.Context, destination M.Socksaddr) (n
 	}
 }
 
+type vmessZeroSpliceConn struct {
+	N.ExtendedConn
+	rawConn net.Conn
+}
+
+func (c *vmessZeroSpliceConn) Upstream() any {
+	return c.ExtendedConn
+}
+
+func (c *vmessZeroSpliceConn) UpstreamReader() any {
+	return c.rawConn
+}
+
+func (c *vmessZeroSpliceConn) UpstreamWriter() any {
+	return c.rawConn
+}
+
+func (c *vmessZeroSpliceConn) ReaderReplaceable() bool {
+	return !N.NeedHandshakeForRead(c.ExtendedConn)
+}
+
+func (c *vmessZeroSpliceConn) WriterReplaceable() bool {
+	return !N.NeedHandshakeForWrite(c.ExtendedConn)
+}
+
+func (c *vmessZeroSpliceConn) NeedHandshakeForRead() bool {
+	return N.NeedHandshakeForRead(c.ExtendedConn)
+}
+
+func (c *vmessZeroSpliceConn) NeedHandshakeForWrite() bool {
+	return N.NeedHandshakeForWrite(c.ExtendedConn)
+}
+
 type vmessDialer Outbound
 
 func (h *vmessDialer) DialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error) {
@@ -219,7 +260,14 @@ func (h *vmessDialer) DialContext(ctx context.Context, network string, destinati
 	}
 	switch N.NetworkName(network) {
 	case N.NetworkTCP:
-		return zxsec.WrapVMessConn(h.client.DialEarlyConn(conn, destination)), nil
+		earlyConn := h.client.DialEarlyConn(conn, destination)
+		if h.zeroSplice {
+			return &vmessZeroSpliceConn{
+				ExtendedConn: earlyConn,
+				rawConn:      conn,
+			}, nil
+		}
+		return zxsec.WrapVMessConn(earlyConn), nil
 	case N.NetworkUDP:
 		return h.client.DialEarlyPacketConn(conn, destination), nil
 	default:

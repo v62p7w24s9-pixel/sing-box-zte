@@ -121,7 +121,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 	}
 	var enableGSO bool
 	if C.IsLinux && !usePlatformInterface {
-		enableGSO = (options.Stack == "gvisor" && tunMTU < 49152)
+		enableGSO = shouldEnableLinuxTUNGSO(options.Stack, tunMTU)
 	}
 	var udpTimeout time.Duration
 	if options.UDPTimeout != 0 {
@@ -281,6 +281,17 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 	return inbound, nil
 }
 
+func shouldEnableLinuxTUNGSO(stack string, tunMTU uint32) bool {
+	switch stack {
+	case "gvisor":
+		return tunMTU < 49152
+	case "", "system", "mixed":
+		return tunMTU <= 9000
+	default:
+		return false
+	}
+}
+
 func uidToRange(uidList badoption.Listable[uint32]) []ranges.Range[uint32] {
 	return common.Map(uidList, func(uid uint32) ranges.Range[uint32] {
 		return ranges.NewSingle(uid)
@@ -337,7 +348,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 			for _, outbound := range outboundManager.Outbounds() {
 				if flowOutbound, isFlowOutbound := outbound.(adapter.FlowOutbound); isFlowOutbound && flowOutbound.PreMatchFlow(N.NetworkTCP, netip.Addr{}) == adapter.PreMatchFlow {
 					if C.IsLinux {
-						t.tunOptions.GSO = true
+						t.tunOptions.GSO = shouldEnableLinuxTUNGSO(t.stack, t.tunOptions.MTU)
 					} else {
 						t.tunOptions.EXP_MultiPendingPackets = true
 					}
@@ -347,7 +358,7 @@ func (t *Inbound) Start(stage adapter.StartStage, scope *adapter.Scope) error {
 			for _, endpoint := range endpointManager.Endpoints() {
 				if flowOutbound, isFlowOutbound := endpoint.(adapter.FlowOutbound); isFlowOutbound && flowOutbound.PreMatchFlow(N.NetworkTCP, netip.Addr{}) == adapter.PreMatchFlow {
 					if C.IsLinux {
-						t.tunOptions.GSO = true
+						t.tunOptions.GSO = shouldEnableLinuxTUNGSO(t.stack, t.tunOptions.MTU)
 					} else {
 						t.tunOptions.EXP_MultiPendingPackets = true
 					}

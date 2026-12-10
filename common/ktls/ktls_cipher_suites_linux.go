@@ -74,7 +74,8 @@ const (
 )
 
 type kernelCrypto interface {
-	String() string
+	Bytes() []byte
+	Zero()
 }
 
 type kernelCryptoInfo struct {
@@ -92,9 +93,15 @@ type kernelCryptoAES128GCM struct {
 	rec_seq [TLS_CIPHER_AES_GCM_128_REC_SEQ_SIZE]byte
 }
 
-func (crypto *kernelCryptoAES128GCM) String() string {
+func (crypto *kernelCryptoAES128GCM) Bytes() []byte {
 	crypto.cipher_type = TLS_CIPHER_AES_GCM_128
-	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
+	return (*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:]
+}
+
+func (crypto *kernelCryptoAES128GCM) Zero() {
+	clear(crypto.iv[:])
+	clear(crypto.key[:])
+	clear(crypto.salt[:])
 }
 
 var _ kernelCrypto = &kernelCryptoAES256GCM{}
@@ -107,9 +114,15 @@ type kernelCryptoAES256GCM struct {
 	rec_seq [TLS_CIPHER_AES_GCM_256_REC_SEQ_SIZE]byte
 }
 
-func (crypto *kernelCryptoAES256GCM) String() string {
+func (crypto *kernelCryptoAES256GCM) Bytes() []byte {
 	crypto.cipher_type = TLS_CIPHER_AES_GCM_256
-	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
+	return (*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:]
+}
+
+func (crypto *kernelCryptoAES256GCM) Zero() {
+	clear(crypto.iv[:])
+	clear(crypto.key[:])
+	clear(crypto.salt[:])
 }
 
 var _ kernelCrypto = &kernelCryptoAES128CCM{}
@@ -122,9 +135,15 @@ type kernelCryptoAES128CCM struct {
 	rec_seq [TLS_CIPHER_AES_CCM_128_REC_SEQ_SIZE]byte
 }
 
-func (crypto *kernelCryptoAES128CCM) String() string {
+func (crypto *kernelCryptoAES128CCM) Bytes() []byte {
 	crypto.cipher_type = TLS_CIPHER_AES_CCM_128
-	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
+	return (*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:]
+}
+
+func (crypto *kernelCryptoAES128CCM) Zero() {
+	clear(crypto.iv[:])
+	clear(crypto.key[:])
+	clear(crypto.salt[:])
 }
 
 var _ kernelCrypto = &kernelCryptoChacha20Poly1035{}
@@ -137,40 +156,16 @@ type kernelCryptoChacha20Poly1035 struct {
 	rec_seq [TLS_CIPHER_CHACHA20_POLY1305_REC_SEQ_SIZE]byte
 }
 
-func (crypto *kernelCryptoChacha20Poly1035) String() string {
+func (crypto *kernelCryptoChacha20Poly1035) Bytes() []byte {
 	crypto.cipher_type = TLS_CIPHER_CHACHA20_POLY1305
-	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
+	return (*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:]
 }
 
-// var _ kernelCrypto = &kernelCryptoSM4GCM{}
-
-// type kernelCryptoSM4GCM struct {
-// 	kernelCryptoInfo
-// 	iv      [TLS_CIPHER_SM4_GCM_IV_SIZE]byte
-// 	key     [TLS_CIPHER_SM4_GCM_KEY_SIZE]byte
-// 	salt    [TLS_CIPHER_SM4_GCM_SALT_SIZE]byte
-// 	rec_seq [TLS_CIPHER_SM4_GCM_REC_SEQ_SIZE]byte
-// }
-
-// func (crypto *kernelCryptoSM4GCM) String() string {
-// 	crypto.cipher_type = TLS_CIPHER_SM4_GCM
-// 	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
-// }
-
-// var _ kernelCrypto = &kernelCryptoSM4CCM{}
-
-// type kernelCryptoSM4CCM struct {
-// 	kernelCryptoInfo
-// 	iv      [TLS_CIPHER_SM4_CCM_IV_SIZE]byte
-// 	key     [TLS_CIPHER_SM4_CCM_KEY_SIZE]byte
-// 	salt    [TLS_CIPHER_SM4_CCM_SALT_SIZE]byte
-// 	rec_seq [TLS_CIPHER_SM4_CCM_REC_SEQ_SIZE]byte
-// }
-
-// func (crypto *kernelCryptoSM4CCM) String() string {
-// 	crypto.cipher_type = TLS_CIPHER_SM4_CCM
-// 	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
-// }
+func (crypto *kernelCryptoChacha20Poly1035) Zero() {
+	clear(crypto.iv[:])
+	clear(crypto.key[:])
+	clear(crypto.salt[:])
+}
 
 var _ kernelCrypto = &kernelCryptoARIA128GCM{}
 
@@ -182,9 +177,15 @@ type kernelCryptoARIA128GCM struct {
 	rec_seq [TLS_CIPHER_ARIA_GCM_128_REC_SEQ_SIZE]byte
 }
 
-func (crypto *kernelCryptoARIA128GCM) String() string {
+func (crypto *kernelCryptoARIA128GCM) Bytes() []byte {
 	crypto.cipher_type = TLS_CIPHER_ARIA_GCM_128
-	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
+	return (*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:]
+}
+
+func (crypto *kernelCryptoARIA128GCM) Zero() {
+	clear(crypto.iv[:])
+	clear(crypto.key[:])
+	clear(crypto.salt[:])
 }
 
 var _ kernelCrypto = &kernelCryptoARIA256GCM{}
@@ -197,9 +198,15 @@ type kernelCryptoARIA256GCM struct {
 	rec_seq [TLS_CIPHER_ARIA_GCM_256_REC_SEQ_SIZE]byte
 }
 
-func (crypto *kernelCryptoARIA256GCM) String() string {
+func (crypto *kernelCryptoARIA256GCM) Bytes() []byte {
 	crypto.cipher_type = TLS_CIPHER_ARIA_GCM_256
-	return string((*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:])
+	return (*[unsafe.Sizeof(*crypto)]byte)(unsafe.Pointer(crypto))[:]
+}
+
+func (crypto *kernelCryptoARIA256GCM) Zero() {
+	clear(crypto.iv[:])
+	clear(crypto.key[:])
+	clear(crypto.salt[:])
 }
 
 func kernelCipher(kernel *Support, hc *badtls.RawHalfConn, cipherSuite uint16, isRX bool) kernelCrypto {
@@ -228,15 +235,16 @@ func kernelCipher(kernel *Support, hc *badtls.RawHalfConn, cipherSuite uint16, i
 
 	var key, iv []byte
 	if *hc.Version == tls.VersionTLS13 {
-		key, iv = trafficKey(cipherSuiteTLS13ByID(cipherSuite), *hc.TrafficSecret)
-		/*if isRX {
-			key, iv = trafficKey(cipherSuiteTLS13ByID(cipherSuite), keyLog.RemoteTrafficSecret)
-		} else {
-			key, iv = trafficKey(cipherSuiteTLS13ByID(cipherSuite), keyLog.TrafficSecret)
-		}*/
+		cs := cipherSuiteTLS13ByID(cipherSuite)
+		if cs == nil {
+			return nil
+		}
+		key, iv = trafficKey(cs, *hc.TrafficSecret)
+		defer func() {
+			clear(key)
+			clear(iv)
+		}()
 	} else {
-		// csPtr := cipherSuiteByID(cipherSuite)
-		// keysFromMasterSecret(*hc.Version, csPtr, keyLog.Secret, keyLog.Random)
 		return nil
 	}
 

@@ -11,5 +11,5 @@ import (
 )
 
 func NewConn(ctx context.Context, logger logger.ContextLogger, conn aTLS.Conn, txOffload, rxOffload bool) (aTLS.Conn, error) {
-	return nil, E.New("kTLS is only supported on Linux")
+	return nil, WrapFallback(E.New("kTLS is only supported on Linux"))
 }

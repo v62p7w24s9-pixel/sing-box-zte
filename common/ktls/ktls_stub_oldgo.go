@@ -11,5 +11,5 @@ import (
 )
 
 func NewConn(ctx context.Context, logger logger.ContextLogger, conn aTLS.Conn, txOffload, rxOffload bool) (aTLS.Conn, error) {
-	return nil, E.New("kTLS requires Go 1.25 or later, please recompile your binary")
+	return nil, WrapFallback(E.New("kTLS requires Go 1.25 or later, please recompile your binary"))
 }

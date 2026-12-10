@@ -59,6 +59,11 @@ func (c *Conn) handleKeyUpdate(keyUpdate *keyUpdateMsg) error {
 
 	newSecret := nextTrafficSecret(cipherSuite, *c.rawConn.In.TrafficSecret)
 	c.rawConn.In.SetTrafficSecret(cipherSuite, 0 /*tls.QUICEncryptionLevelInitial*/, newSecret)
+	if !c.kernelRx {
+		if hook, ok := c.conn.(interface{ OnTLS13RXKeyUpdateLocked() }); ok {
+			hook.OnTLS13RXKeyUpdateLocked()
+		}
+	}
 
 	err := c.resetupRX()
 	if err != nil {
@@ -70,7 +75,7 @@ func (c *Conn) handleKeyUpdate(keyUpdate *keyUpdateMsg) error {
 		c.rawConn.Out.Lock()
 		defer c.rawConn.Out.Unlock()
 
-		resetup, err := c.resetupTX()
+		support, err := c.checkKernelTXRekeySupport()
 		if err != nil {
 			c.sendAlertLocked(alertInternalError)
 			return c.rawConn.Out.SetErrorLocked(fmt.Errorf("ktls: resetupTX failed: %w", err))
@@ -91,7 +96,7 @@ func (c *Conn) handleKeyUpdate(keyUpdate *keyUpdateMsg) error {
 		newSecret := nextTrafficSecret(cipherSuite, *c.rawConn.Out.TrafficSecret)
 		c.rawConn.Out.SetTrafficSecret(cipherSuite, 0 /*QUICEncryptionLevelInitial*/, newSecret)
 
-		err = resetup()
+		err = c.applyResetupTX(support)
 		if err != nil {
 			return c.rawConn.Out.SetErrorLocked(fmt.Errorf("ktls: resetupTX failed: %w", err))
 		}
@@ -131,7 +136,7 @@ func (c *Conn) readHandshake(transcript io.Writer) (any, error) {
 
 	n := int(data[1])<<16 | int(data[2])<<8 | int(data[3])
 	if n > maxHandshakeSize {
-		c.sendAlertLocked(alertInternalError)
+		c.sendAlert(alertInternalError)
 		return nil, c.rawConn.In.SetErrorLocked(fmt.Errorf("tls: handshake message of length %d bytes exceeds maximum of %d bytes", n, maxHandshakeSize))
 	}
 	if err := c.readHandshakeBytes(4 + n); err != nil {

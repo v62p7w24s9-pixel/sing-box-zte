@@ -58,6 +58,19 @@ func TestClashAPIZXSecEndpoints(t *testing.T) {
 			t.Fatalf("missing top-level key %q in /zxsec response: %v", requiredKey, payload)
 		}
 	}
+	tlsSection, ok := payload["tls"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected /zxsec tls section to be an object, got %T", payload["tls"])
+	}
+	for _, ktlsKey := range []string{
+		"ktls_tx_upgraded",
+		"ktls_rx_upgraded",
+		"ktls_fallback_pd1",
+	} {
+		if _, ok := tlsSection[ktlsKey]; !ok {
+			t.Fatalf("missing tls.%s in /zxsec response: %v", ktlsKey, tlsSection)
+		}
+	}
 
 	// 3. Authenticated POST /zxsec/reset triggers ResetTelemetryHook
 	var resetCalls atomic.Int32

@@ -41,6 +41,7 @@ func (c *Conn) Read(b []byte) (int, error) {
 	}
 
 	n, _ := c.rawConn.Input.Read(b)
+	c.hasPendingInput.Store(c.rawConn.Input.Len() > 0)
 
 	// If a close-notify alert is waiting, read it so that we can return (n,
 	// EOF) instead of (n, nil), to signal to the HTTP response reading

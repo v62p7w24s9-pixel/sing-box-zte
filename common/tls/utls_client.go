@@ -358,7 +358,9 @@ func newUTLSClient(ctx context.Context, logger logger.ContextLogger, serverAddre
 			return nil, err
 		}
 	}
-	if (options.KernelRx || options.KernelTx) && !common.PtrValueOrDefault(options.Reality).Enabled {
+	if (options.KernelRx || options.KernelTx) &&
+		!common.PtrValueOrDefault(options.Reality).Enabled &&
+		!options.Fragment && !options.RecordFragment && spoof == "" {
 		if !C.IsLinux {
 			return nil, E.New("kTLS is only supported on Linux")
 		}

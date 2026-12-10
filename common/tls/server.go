@@ -57,9 +57,7 @@ func ServerHandshake(ctx context.Context, conn net.Conn, config ServerConfig) (C
 	if err != nil {
 		return nil, err
 	}
-	if _, isKTLS := config.(*KTlSServerConfig); !isKTLS {
-		_ = zx279133sec.UpgradeTLSConn(tlsConn)
-	}
+	_ = zx279133sec.UpgradeTLSConn(tlsConn)
 	readWaitConn, err := badtls.NewReadWaitConn(tlsConn)
 	if err == nil {
 		return readWaitConn, nil

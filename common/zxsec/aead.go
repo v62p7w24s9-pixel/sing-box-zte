@@ -44,6 +44,9 @@ type zxsecTLSTelemetry struct {
 	UpgradeAttempts         uint64            `json:"upgrade_attempts"`
 	UpgradeOKGCM            uint64            `json:"upgrade_ok_gcm"`
 	UpgradeOKCBC            uint64            `json:"upgrade_ok_cbc"`
+	KTLSTXUpgraded          uint64            `json:"ktls_tx_upgraded"`
+	KTLSRXUpgraded          uint64            `json:"ktls_rx_upgraded"`
+	KTLSFallbackPD1         uint64            `json:"ktls_fallback_pd1"`
 	SkipDisabled            uint64            `json:"skip_disabled"`
 	SkipUnsupportedType     uint64            `json:"skip_unsupported_type"`
 	SkipHandshakeIncomplete uint64            `json:"skip_handshake_incomplete"`
@@ -98,6 +101,9 @@ var (
 	zxsecTLSUpgradeAttempts         atomic.Uint64
 	zxsecTLSUpgradeOKGCM            atomic.Uint64
 	zxsecTLSUpgradeOKCBC            atomic.Uint64
+	zxsecTLSKTLSTXUpgraded          atomic.Uint64
+	zxsecTLSKTLSRXUpgraded          atomic.Uint64
+	zxsecTLSKTLSFallbackPD1         atomic.Uint64
 	zxsecTLSSkipDisabled            atomic.Uint64
 	zxsecTLSSkipUnsupportedType     atomic.Uint64
 	zxsecTLSSkipHandshakeIncomplete atomic.Uint64
@@ -113,6 +119,23 @@ var (
 	zxsecNonHWSuiteMu     sync.Mutex
 	zxsecNonHWSuiteCounts map[uint16]uint64
 )
+
+// RecordKTLSUpgrade increments telemetry counters when a TLS 1.3 AES-GCM connection
+// successfully offloads TX and/or RX to Linux SOL_TLS (BTTL SEC PD0).
+func RecordKTLSUpgrade(tx, rx bool) {
+	if tx {
+		zxsecTLSKTLSTXUpgraded.Add(1)
+	}
+	if rx {
+		zxsecTLSKTLSRXUpgraded.Add(1)
+	}
+}
+
+// RecordKTLSFallback increments telemetry when a kTLS candidate connection seamlessly
+// falls back to userspace TLS + zxsec PD1 (e.g. TLS 1.2, ChaCha20, or ULP unsupported).
+func RecordKTLSFallback() {
+	zxsecTLSKTLSFallbackPD1.Add(1)
+}
 
 func tlsCipherSuiteLabel(suite uint16) string {
 	switch suite {
@@ -171,6 +194,9 @@ func currentZXSecTLSStats() zxsecTLSTelemetry {
 		UpgradeAttempts:         zxsecTLSUpgradeAttempts.Load(),
 		UpgradeOKGCM:            zxsecTLSUpgradeOKGCM.Load(),
 		UpgradeOKCBC:            zxsecTLSUpgradeOKCBC.Load(),
+		KTLSTXUpgraded:          zxsecTLSKTLSTXUpgraded.Load(),
+		KTLSRXUpgraded:          zxsecTLSKTLSRXUpgraded.Load(),
+		KTLSFallbackPD1:         zxsecTLSKTLSFallbackPD1.Load(),
 		SkipDisabled:            zxsecTLSSkipDisabled.Load(),
 		SkipUnsupportedType:     zxsecTLSSkipUnsupportedType.Load(),
 		SkipHandshakeIncomplete: zxsecTLSSkipHandshakeIncomplete.Load(),
@@ -209,6 +235,9 @@ func resetZXSecCounters() {
 	zxsecTLSUpgradeAttempts.Store(0)
 	zxsecTLSUpgradeOKGCM.Store(0)
 	zxsecTLSUpgradeOKCBC.Store(0)
+	zxsecTLSKTLSTXUpgraded.Store(0)
+	zxsecTLSKTLSRXUpgraded.Store(0)
+	zxsecTLSKTLSFallbackPD1.Store(0)
 	zxsecTLSSkipDisabled.Store(0)
 	zxsecTLSSkipUnsupportedType.Store(0)
 	zxsecTLSSkipHandshakeIncomplete.Store(0)

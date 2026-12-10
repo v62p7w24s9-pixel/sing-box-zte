@@ -33,6 +33,7 @@ func (c *Conn) WaitReadBuffer() (buffer *buf.Buffer, err error) {
 	}
 	buffer = c.readWaitOptions.NewBuffer()
 	n, err := c.rawConn.Input.Read(buffer.FreeBytes())
+	c.hasPendingInput.Store(c.rawConn.Input.Len() > 0)
 	if err != nil {
 		buffer.Release()
 		return

@@ -257,7 +257,7 @@ func newSTDClient(ctx context.Context, logger logger.ContextLogger, serverAddres
 			return nil, err
 		}
 	}
-	if options.KernelRx || options.KernelTx {
+	if (options.KernelRx || options.KernelTx) && !options.Fragment && !options.RecordFragment && spoof == "" {
 		if !C.IsLinux {
 			return nil, E.New("kTLS is only supported on Linux")
 		}

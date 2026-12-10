@@ -69,6 +69,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 			KTLSCompatible: common.PtrValueOrDefault(options.Transport).Type == "" &&
 				!common.PtrValueOrDefault(options.Multiplex).Enabled &&
 				options.Flow == "",
+			DisallowKTLS: options.Flow != "",
 		})
 		if err != nil {
 			return nil, err

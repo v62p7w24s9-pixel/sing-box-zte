@@ -13,9 +13,9 @@ import (
 	"net"
 	"reflect"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unsafe"
 
 	vless "github.com/sagernet/sing-vmess/vless"
@@ -85,6 +85,22 @@ func (w *hwSessionReleaseConn) ReaderReplaceable() bool {
 
 func (w *hwSessionReleaseConn) WriterReplaceable() bool {
 	return true
+}
+
+func (w *hwSessionReleaseConn) SyscallConn() (syscall.RawConn, error) {
+	if sc, ok := w.Conn.(syscall.Conn); ok {
+		return sc.SyscallConn()
+	}
+	return nil, syscall.EINVAL
+}
+
+// OnTLS13RXKeyUpdateLocked re-upgrades the userspace RX AEAD to PD1 immediately
+// when ktls.Conn handles a post-handshake KeyUpdate with kernelRx == false.
+// Caller MUST already hold c.in.Lock().
+func (w *hwSessionReleaseConn) OnTLS13RXKeyUpdateLocked() {
+	if !w.closed.Load() && !w.rxReleased.Load() && w.connPtr != nil {
+		w.maybeReupgradeIn()
+	}
 }
 
 func (w *hwSessionReleaseConn) Read(b []byte) (int, error) {
@@ -345,12 +361,37 @@ func probeTLSHalfOffsets(t reflect.Type) (off tlsHalfOffsets) {
 	return off
 }
 
+type ktlsOffloadStateQuery interface {
+	KTLSOffloadState() (tx, rx bool)
+}
+
+type ktlsNetConnRefresher interface {
+	RefreshNetConn()
+}
+
+func findKTLSOffloadState(conn net.Conn) (ktlsOffloadStateQuery, bool, bool, bool) {
+	var cur any = conn
+	for depth := 0; depth < 8 && cur != nil; depth++ {
+		if kc, ok := cur.(ktlsOffloadStateQuery); ok {
+			tx, rx := kc.KTLSOffloadState()
+			return kc, tx, rx, true
+		}
+		u, ok := cur.(interface{ Upstream() any })
+		if !ok {
+			break
+		}
+		next := u.Upstream()
+		if next == nil || next == cur {
+			break
+		}
+		cur = next
+	}
+	return nil, false, false, false
+}
+
 func resolveTLSConnTarget(conn net.Conn) (reflect.Type, unsafe.Pointer, bool) {
 	var cur any = conn
 	for depth := 0; depth < 8 && cur != nil; depth++ {
-		if rt := reflect.TypeOf(cur); rt != nil && strings.Contains(rt.String(), "ktls.") {
-			return nil, nil, false
-		}
 		if v, ok := cur.(*gotls.Conn); ok {
 			if v == nil {
 				return nil, nil, false
@@ -377,6 +418,15 @@ func upgradeZXSecTLSConn(conn net.Conn) net.Conn {
 	if conn == nil {
 		return conn
 	}
+	ktlsWrapper, ktlsTX, ktlsRX, isKTLS := findKTLSOffloadState(conn)
+	if isKTLS && ktlsTX && ktlsRX {
+		// Both TX and RX are offloaded to kernel SOL_TLS (BTTL SEC PD0);
+		// zero PD1 session allocation needed.
+		return conn
+	}
+	upgradeTX := !isKTLS || !ktlsTX
+	upgradeRX := !isKTLS || !ktlsRX
+
 	zxsecTLSUpgradeAttempts.Add(1)
 	if zx279133sec.DisabledByEnv() || zxsecDisabled.Load() || zxsecGetBackend() == nil {
 		zxsecTLSSkipDisabled.Add(1)
@@ -427,7 +477,7 @@ func upgradeZXSecTLSConn(conn net.Conn) net.Conn {
 
 	inCipherPtr := (*any)(unsafe.Add(inPtr, off.cipherOff))
 	outCipherPtr := (*any)(unsafe.Add(outPtr, off.cipherOff))
-	if *inCipherPtr == nil || *outCipherPtr == nil {
+	if (upgradeRX && *inCipherPtr == nil) || (upgradeTX && *outCipherPtr == nil) {
 		zxsecTLSSkipHandshakeIncomplete.Add(1)
 		return conn
 	}
@@ -441,21 +491,39 @@ func upgradeZXSecTLSConn(conn net.Conn) net.Conn {
 		outSecret = *(*[]byte)(unsafe.Add(outPtr, off.secretOff))
 	}
 
-	newOutCipher, txHW, kindOut, statusOut := buildUpgradedHalfCipher(*outCipherPtr, vers, suite, outSecret, false)
-	if statusOut != halfStatusOK {
-		recordHalfUpgradeSkip(statusOut, suite)
-		return conn
+	var (
+		newOutCipher any
+		txHW         any
+		kindOut      halfUpgradeKind
+		statusOut    halfUpgradeStatus
+		newInCipher  any
+		rxHW         any
+		kindIn       halfUpgradeKind
+		statusIn     halfUpgradeStatus
+	)
+	if upgradeTX {
+		newOutCipher, txHW, kindOut, statusOut = buildUpgradedHalfCipher(*outCipherPtr, vers, suite, outSecret, false)
+		if statusOut != halfStatusOK {
+			recordHalfUpgradeSkip(statusOut, suite)
+			return conn
+		}
 	}
-	newInCipher, rxHW, kindIn, statusIn := buildUpgradedHalfCipher(*inCipherPtr, vers, suite, inSecret, true)
-	if statusIn != halfStatusOK {
-		zx279133sec.CloseCloser(txHW)
-		recordHalfUpgradeSkip(statusIn, suite)
-		return conn
+	if upgradeRX {
+		newInCipher, rxHW, kindIn, statusIn = buildUpgradedHalfCipher(*inCipherPtr, vers, suite, inSecret, true)
+		if statusIn != halfStatusOK {
+			zx279133sec.CloseCloser(txHW)
+			recordHalfUpgradeSkip(statusIn, suite)
+			return conn
+		}
 	}
 
-	*outCipherPtr = newOutCipher
-	*inCipherPtr = newInCipher
-	*innerConnPtr = &hwSessionReleaseConn{
+	if upgradeTX {
+		*outCipherPtr = newOutCipher
+	}
+	if upgradeRX {
+		*inCipherPtr = newInCipher
+	}
+	relConn := &hwSessionReleaseConn{
 		Conn:               origNetConn,
 		txHW:               txHW,
 		rxHW:               rxHW,
@@ -463,6 +531,18 @@ func upgradeZXSecTLSConn(conn net.Conn) net.Conn {
 		off:                off,
 		installedInCipher:  newInCipher,
 		installedOutCipher: newOutCipher,
+	}
+	if !upgradeTX {
+		relConn.txReleased.Store(true)
+	}
+	if !upgradeRX {
+		relConn.rxReleased.Store(true)
+	}
+	*innerConnPtr = relConn
+	if isKTLS {
+		if refresher, ok := ktlsWrapper.(ktlsNetConnRefresher); ok {
+			refresher.RefreshNetConn()
+		}
 	}
 	if kindOut == halfUpgradeCBC || kindIn == halfUpgradeCBC {
 		zxsecTLSUpgradeOKCBC.Add(1)

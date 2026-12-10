@@ -5,6 +5,8 @@ import (
 	"crypto/cipher"
 	"fmt"
 	"hash"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -137,7 +139,7 @@ func onZXSecApplyConfig(tunEnabled bool, tunDevice string) {
 		_ = syncNPUTunDevice("dev=" + tunDevice)
 	}
 	log.Debug(fmt.Sprintf(
-		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) key_updates=%d vision_rel=%d/%d",
+		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) ktls_tx=%d ktls_rx=%d ktls_fb=%d key_updates=%d vision_rel=%d/%d",
 		tunEnabled,
 		tunDevice,
 		st.ActiveSessions,
@@ -147,10 +149,34 @@ func onZXSecApplyConfig(tunEnabled bool, tunDevice string) {
 		tlsSt.UpgradeOKGCM+tlsSt.UpgradeOKCBC,
 		tlsSt.UpgradeOKGCM,
 		tlsSt.UpgradeOKCBC,
+		tlsSt.KTLSTXUpgraded,
+		tlsSt.KTLSRXUpgraded,
+		tlsSt.KTLSFallbackPD1,
 		tlsSt.KeyUpdateReupgrades,
 		tlsSt.VisionDirectTXReleases,
 		tlsSt.VisionDirectRXReleases,
 	))
+}
+
+func isZXSecEnvFlagTrue(name string) bool {
+	v := strings.TrimSpace(os.Getenv(name))
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes")
+}
+
+// AutoKTLSTXEnabled reports whether bare-TCP streaming TLS 1.3 AES-GCM outbounds
+// should automatically enable Linux kernel TLS TX (BTTL SEC PD0 + splice(2)) with
+// lossless fallback to userspace zxsec PD1.
+func AutoKTLSTXEnabled() bool {
+	if zx279133sec.DisabledByEnv() || zxsecDisabled.Load() {
+		return false
+	}
+	if isZXSecEnvFlagTrue("SINGBOX_NO_KTLS") || isZXSecEnvFlagTrue("ZX279133_NO_KTLS") {
+		return false
+	}
+	if zxsecGetBackend() == nil && !isZXSecEnvFlagTrue("SINGBOX_FORCE_KTLS") {
+		return false
+	}
+	return zx279133sec.ProbeKTLSAvailable()
 }
 
 func isValidLinuxIfName(name string) bool {

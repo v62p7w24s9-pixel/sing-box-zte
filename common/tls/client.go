@@ -10,6 +10,7 @@ import (
 
 	"github.com/sagernet/sing-box/common/badtls"
 	"github.com/sagernet/sing-box/common/tlsspoof"
+	"github.com/sagernet/sing-box/common/zxsec"
 	C "github.com/sagernet/sing-box/constant"
 	"github.com/sagernet/sing-box/option"
 	E "github.com/sagernet/sing/common/exceptions"
@@ -77,21 +78,57 @@ type ClientOptions struct {
 	Options              option.OutboundTLSOptions
 	AllowEmptyServerName bool
 	KTLSCompatible       bool
+	DisallowKTLS         bool
 	DomainResolver       *option.DomainResolveOptions
 	DirectResolver       bool
+}
+
+func isKTLSHardBlocked(options ClientOptions) bool {
+	if options.DisallowKTLS {
+		return true
+	}
+	if options.Options.Reality != nil && options.Options.Reality.Enabled {
+		return true
+	}
+	if options.Options.Fragment || options.Options.RecordFragment || options.Options.Spoof != "" {
+		return true
+	}
+	return false
+}
+
+func shouldAutoEnableKTLSTX(options ClientOptions) bool {
+	if !C.IsLinux || !options.KTLSCompatible || isKTLSHardBlocked(options) {
+		return false
+	}
+	if options.Options.Engine != "" && options.Options.Engine != C.TLSEngineGo {
+		return false
+	}
+	if options.Options.MaxVersion != "" && options.Options.MaxVersion != "1.3" {
+		return false
+	}
+	return zxsec.AutoKTLSTXEnabled()
 }
 
 func NewClientWithOptions(options ClientOptions) (Config, error) {
 	if !options.Options.Enabled {
 		return nil, nil
 	}
-	if !options.KTLSCompatible {
-		if options.Options.KernelTx {
+	if isKTLSHardBlocked(options) {
+		if (options.Options.KernelTx || options.Options.KernelRx) && options.Logger != nil {
+			options.Logger.Warn("disabling kTLS in incompatible mode (Vision/Reality/Fragment/Spoof) to prevent stream corruption")
+		}
+		options.Options.KernelTx = false
+		options.Options.KernelRx = false
+	} else {
+		if !options.KTLSCompatible && options.Options.KernelTx && options.Logger != nil {
 			options.Logger.Warn("enabling kTLS TX in current scenarios will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_tx")
 		}
-	}
-	if options.Options.KernelRx {
-		options.Logger.Warn("enabling kTLS RX will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_rx")
+		if options.Options.KernelRx && options.Logger != nil {
+			options.Logger.Warn("enabling kTLS RX will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_rx")
+		}
+		if !options.Options.KernelTx && shouldAutoEnableKTLSTX(options) {
+			options.Options.KernelTx = true
+		}
 	}
 	switch options.Options.Engine {
 	case "", C.TLSEngineGo:
@@ -115,9 +152,7 @@ func ClientHandshake(ctx context.Context, conn net.Conn, config Config) (Conn, e
 	if err != nil {
 		return nil, err
 	}
-	if _, isKTLS := config.(*KTLSClientConfig); !isKTLS {
-		_ = zx279133sec.UpgradeTLSConn(tlsConn)
-	}
+	_ = zx279133sec.UpgradeTLSConn(tlsConn)
 	readWaitConn, err := badtls.NewReadWaitConn(tlsConn)
 	if err == nil {
 		return readWaitConn, nil
@@ -187,9 +222,7 @@ func (d *defaultDialer) dialContext(ctx context.Context, destination M.Socksaddr
 		}
 		return nil, err
 	}
-	if _, isKTLS := config.(*KTLSClientConfig); !isKTLS {
-		_ = zx279133sec.UpgradeTLSConn(tlsConn)
-	}
+	_ = zx279133sec.UpgradeTLSConn(tlsConn)
 	return tlsConn, nil
 }
 

@@ -65,6 +65,7 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		ServerAddress:  options.Server,
 		Options:        common.PtrValueOrDefault(options.TLS),
 		DomainResolver: options.DomainResolver,
+		KTLSCompatible: true,
 	})
 	if err != nil {
 		return nil, err
