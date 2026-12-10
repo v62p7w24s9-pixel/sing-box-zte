@@ -83,6 +83,7 @@ type zxsecFullTelemetry struct {
 	Device               *zxsecDeviceSnapshot          `json:"device,omitempty"`
 	Sessions             zxsecTelemetry                `json:"sessions"`
 	TLS                  zxsecTLSTelemetry             `json:"tls"`
+	DirectOffload        DirectOffloadTelemetry        `json:"direct_offload"`
 	Dataplane            zx279133sec.TelemetrySnapshot `json:"dataplane"`
 	Memory               zxsecMemoryTelemetry          `json:"memory"`
 }
@@ -254,6 +255,7 @@ func resetZXSecCounters() {
 	zxsecNonHWSuiteCounts = nil
 	zxsecNonHWSuiteMu.Unlock()
 
+	resetZXSecDirectOffloadCounters()
 	zx279133sec.ResetTelemetry()
 }
 
@@ -275,6 +277,7 @@ func buildZXSecFullTelemetry() any {
 		KTLSAvailable:        zx279133sec.ProbeKTLSAvailable(),
 		Sessions:             currentZXSecStats(),
 		TLS:                  currentZXSecTLSStats(),
+		DirectOffload:        currentZXSecDirectOffloadStats(),
 		Dataplane:            zx279133sec.SnapshotTelemetry(),
 		Memory:               currentZXSecMemoryStats(),
 	}

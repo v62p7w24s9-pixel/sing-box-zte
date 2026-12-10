@@ -51,11 +51,21 @@ func TestClashAPIZXSecEndpoints(t *testing.T) {
 		"ktls_available",
 		"sessions",
 		"tls",
+		"direct_offload",
 		"dataplane",
 		"memory",
 	} {
 		if _, ok := payload[requiredKey]; !ok {
 			t.Fatalf("missing top-level key %q in /zxsec response: %v", requiredKey, payload)
+		}
+	}
+	directSection, ok := payload["direct_offload"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected /zxsec direct_offload section to be an object, got %T", payload["direct_offload"])
+	}
+	for _, dKey := range []string{"supported", "active_lru_entries", "elements_synced"} {
+		if _, ok := directSection[dKey]; !ok {
+			t.Fatalf("missing direct_offload.%s in /zxsec response: %v", dKey, directSection)
 		}
 	}
 	tlsSection, ok := payload["tls"].(map[string]any)

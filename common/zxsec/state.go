@@ -135,11 +135,12 @@ func onZXSecApplyConfig(tunEnabled bool, tunDevice string) {
 	}
 	st := currentZXSecStats()
 	tlsSt := currentZXSecTLSStats()
+	dirSt := currentZXSecDirectOffloadStats()
 	if tunEnabled && isValidLinuxIfName(tunDevice) {
 		_ = syncNPUTunDevice("dev=" + tunDevice)
 	}
 	log.Debug(fmt.Sprintf(
-		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) ktls_tx=%d ktls_rx=%d ktls_fb=%d key_updates=%d vision_rel=%d/%d",
+		"[ZXSEC] config applied: tun_enabled=%v tun_dev=%q active_hw_sessions=%d allocated=%d released=%d enospc=%d tls_ok=%d(gcm=%d,cbc=%d) ktls_tx=%d ktls_rx=%d ktls_fb=%d key_updates=%d vision_rel=%d/%d direct_synced=%d",
 		tunEnabled,
 		tunDevice,
 		st.ActiveSessions,
@@ -155,6 +156,7 @@ func onZXSecApplyConfig(tunEnabled bool, tunDevice string) {
 		tlsSt.KeyUpdateReupgrades,
 		tlsSt.VisionDirectTXReleases,
 		tlsSt.VisionDirectRXReleases,
+		dirSt.ElementsSynced,
 	))
 }
 
