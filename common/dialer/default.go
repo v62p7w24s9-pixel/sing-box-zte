@@ -25,6 +25,8 @@ import (
 	"github.com/sagernet/sing/service"
 
 	"github.com/database64128/tfo-go/v2"
+
+	"zte/zx279133sec"
 )
 
 var (
@@ -484,6 +486,19 @@ func (d *DefaultDialer) trackConn(ctx context.Context, destination M.Socksaddr, 
 			return nil, err
 		}
 		conn = &udpConn{Conn: conn, rawConn: rawConn}
+	}
+	if metadata := adapter.ContextFrom(ctx); metadata != nil {
+		isDirect := false
+		if d.outboundManager != nil && metadata.Outbound != "" {
+			if ob, loaded := d.outboundManager.Outbound(metadata.Outbound); loaded && ob.Type() == C.TypeDirect {
+				isDirect = true
+			}
+		} else if metadata.Destination.IsValid() && metadata.Destination == destination {
+			isDirect = true
+		}
+		if !isDirect {
+			zx279133sec.StampOuterConnForFlow(conn, destination.IsIPv6(), 0, metadata.Network, metadata.Destination.Port, metadata.Protocol)
+		}
 	}
 	if d.connectionManager != nil {
 		conn = d.connectionManager.TrackConn(conn)

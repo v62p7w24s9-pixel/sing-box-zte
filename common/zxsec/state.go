@@ -172,7 +172,7 @@ func AutoKTLSTXEnabled() bool {
 	if zx279133sec.DisabledByEnv() || zxsecDisabled.Load() {
 		return false
 	}
-	if isZXSecEnvFlagTrue("SINGBOX_NO_KTLS") || isZXSecEnvFlagTrue("ZX279133_NO_KTLS") {
+	if isZXSecEnvFlagTrue("SINGBOX_NO_KTLS") || isZXSecEnvFlagTrue("PRISM_NO_KTLS") || isZXSecEnvFlagTrue("ZX279133_NO_KTLS") {
 		return false
 	}
 	if zxsecGetBackend() == nil && !isZXSecEnvFlagTrue("SINGBOX_FORCE_KTLS") {

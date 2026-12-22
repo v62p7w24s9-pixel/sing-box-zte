@@ -44,8 +44,8 @@ const (
 	DefaultArenaSize      = 2 * 1024 * 1024 // 32 * 64 KiB concurrent zero-copy slots
 	LowMemArenaSize       = 512 * 1024      // 256 MiB routers (e.g. F7005MV3)
 	LowMemThresholdKiB    = 384 * 1024      // < 384 MiB MemTotal -> LowMemArenaSize
-	DefaultMinHWBytes     = 256             // < 256B uses software cipher.AEAD (0 syscall)
-	SingleQueueMinHWBytes = 512             // ZX279133S PD0 1Q-Mux threshold
+	DefaultMinHWBytes     = 128             // < 128B uses software cipher.AEAD (0 syscall)
+	SingleQueueMinHWBytes = 128             // ZX279133S PD0 1Q-Mux threshold (Cached Arena + 0-IRQ spin beats SW >= 64-128B)
 	gcRetryCooldown       = 5 * time.Second
 	gcmTagSize            = 16
 	gcmStandardNonceSz    = 12
@@ -93,8 +93,8 @@ func RecommendedArenaSize(memTotalKiB uint64) uint32 {
 }
 
 // RecommendedMinHWBytes selects the hardware offload byte threshold.
-// If requested > 0, it is honored verbatim; otherwise ZX279133S single-queue
-// PD0 (queueID == 0) uses 512B while multi-queue PD1..PD3 uses 256B.
+// If requested > 0, it is honored verbatim; otherwise both PD0 1Q-Mux and
+// multi-queue PD1..PD3 default to 128B (empirical AES-GCM crossover <= 64B).
 func RecommendedMinHWBytes(queueID uint32, requested int) int {
 	if requested > 0 {
 		return requested

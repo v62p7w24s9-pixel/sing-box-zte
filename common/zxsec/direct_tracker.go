@@ -4,6 +4,7 @@ package zxsec
 import (
 	"context"
 	"net"
+	"strings"
 
 	"github.com/sagernet/sing-box/adapter"
 	C "github.com/sagernet/sing-box/constant"
@@ -38,11 +39,15 @@ func (t *directFlowTracker) RoutedFlow(_ context.Context, metadata adapter.Inbou
 	return nil
 }
 
+func isUnboundStandardDirectTag(tag string) bool {
+	return tag == "" || strings.EqualFold(tag, "direct") || strings.EqualFold(tag, "prism-direct")
+}
+
 func (t *directFlowTracker) observe(metadata *adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) {
 	if t == nil || t.mgr == nil || directOffloadDisabledByEnv() {
 		return
 	}
-	if metadata == nil || matchOutbound == nil || matchOutbound.Type() != C.TypeDirect {
+	if metadata == nil || matchOutbound == nil || matchOutbound.Type() != C.TypeDirect || !isUnboundStandardDirectTag(matchOutbound.Tag()) {
 		return
 	}
 	if metadata.FakeIP || metadata.RouteOriginalDestination.IsValid() || !metadata.Destination.Addr.IsValid() {

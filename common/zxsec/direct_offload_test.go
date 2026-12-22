@@ -584,3 +584,147 @@ func TestDirectFlowTrackerFiltering(t *testing.T) {
 		t.Fatalf("unexpected synced sets: %+v", seen)
 	}
 }
+
+type mockNPUDirectTransport struct {
+	mu      sync.Mutex
+	failErr error
+	closed  bool
+	pushed  map[netip.Addr]uint16
+}
+
+func (m *mockNPUDirectTransport) PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failErr != nil {
+		return m.failErr
+	}
+	if m.pushed == nil {
+		m.pushed = make(map[netip.Addr]uint16)
+	}
+	for _, a := range addrs {
+		m.pushed[a] = ttlSec
+	}
+	return nil
+}
+
+func (m *mockNPUDirectTransport) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	return nil
+}
+
+func TestDirectOffloadDualWriteNPUAndNetlinkDecoupled(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		now      = time.Unix(1_700_100_000, 0)
+		nftErr   int32
+		received []decodedNFTSetBatch
+		mockNPU  = &mockNPUDirectTransport{}
+	)
+
+	openNFT := func() (nftBatchTransport, error) {
+		c := nltest.Dial(func(req []netlink.Message) ([]netlink.Message, error) {
+			parsed := decodeAndVerifyNFTBatch(t, req)
+			mu.Lock()
+			code := nftErr
+			if code == 0 {
+				received = append(received, parsed)
+			}
+			mu.Unlock()
+			errBuf := make([]byte, 20)
+			binary.NativeEndian.PutUint32(errBuf[0:4], uint32(code))
+			ackHdr := req[2].Header
+			if code < 0 {
+				ackHdr = req[1].Header
+			}
+			binary.NativeEndian.PutUint32(errBuf[4:8], ackHdr.Length)
+			binary.NativeEndian.PutUint16(errBuf[8:10], uint16(ackHdr.Type))
+			binary.NativeEndian.PutUint16(errBuf[10:12], uint16(ackHdr.Flags))
+			binary.NativeEndian.PutUint32(errBuf[12:16], ackHdr.Sequence)
+			binary.NativeEndian.PutUint32(errBuf[16:20], ackHdr.PID)
+			return []netlink.Message{{
+				Header: netlink.Header{Type: netlink.Error, Sequence: ackHdr.Sequence, PID: ackHdr.PID},
+				Data:   errBuf,
+			}}, nil
+		})
+		return &nltestBatchTransport{conn: c}, nil
+	}
+	openNPU := func() (npuBatchTransport, error) {
+		return mockNPU, nil
+	}
+
+	mgr := newDualDirectOffloadManager(true, 15*time.Minute, openNFT, openNPU)
+	mgr.nowFn = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	defer func() {
+		mgr.stop()
+		<-mgr.doneCh
+	}()
+
+	ip4 := netip.MustParseAddr("119.29.29.29")
+	ip6 := netip.MustParseAddr("240e:97c:2f:1::1")
+
+	// Phase 1: NPU returns ENODEV (non-ZTE host or module absent) -> Netlink MUST still succeed!
+	mockNPU.mu.Lock()
+	mockNPU.failErr = syscall.ENODEV
+	mockNPU.mu.Unlock()
+
+	mgr.record("tun", false, 1, "domain_suffix=.qq.com", ip4)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.snapshot().ElementsSynced >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	st := mgr.snapshot()
+	if st.ElementsSynced != 1 || st.NPUIoctlErrors != 1 {
+		t.Fatalf("expected Netlink=1 despite NPU ENODEV=1, got %+v", st)
+	}
+
+	// Phase 2: Advance past 2s NPU backoff, NPU becomes ready, and Netlink temporarily fails (-ENOENT).
+	// NPU tun_direct_ht MUST still receive ip6 immediately!
+	mu.Lock()
+	now = now.Add(3 * time.Second)
+	nftErr = -int32(syscall.ENOENT)
+	mu.Unlock()
+	mockNPU.mu.Lock()
+	mockNPU.failErr = nil
+	mockNPU.mu.Unlock()
+
+	mgr.record("tun", false, 1, "domain_suffix=.chinatelecom.cn", ip6)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.snapshot().NPUElementsSynced >= 1 && mgr.snapshot().NetlinkErrors >= 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Phase 3: Advance past 2s Netlink backoff, Netlink recovers -> ip6 self-heals into both channels!
+	mu.Lock()
+	now = now.Add(3 * time.Second)
+	nftErr = 0
+	mu.Unlock()
+
+	mgr.record("tun", false, 1, "domain_suffix=.chinatelecom.cn", ip6)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.snapshot().ElementsSynced >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	mockNPU.mu.Lock()
+	ttl6 := mockNPU.pushed[ip6]
+	mockNPU.mu.Unlock()
+	if ttl6 != npuDirectHTTimeoutSec {
+		t.Fatalf("expected NPU tun_direct_ht TTL=%ds for %s, got %d", npuDirectHTTimeoutSec, ip6, ttl6)
+	}
+}
+

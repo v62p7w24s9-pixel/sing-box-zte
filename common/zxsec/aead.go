@@ -583,6 +583,20 @@ func (t *trackedZXSecAEAD) Close() error {
 	return nil
 }
 
+func (t *trackedZXSecAEAD) SealArenaBatch(items []zx279133sec.AEADBatchItem) error {
+	if t == nil || t.AEAD == nil {
+		return zx279133sec.ErrInvalidArg
+	}
+	return zx279133sec.SealArenaBatch(t.AEAD, items)
+}
+
+func (t *trackedZXSecAEAD) OpenArenaBatch(items []zx279133sec.AEADBatchItem) error {
+	if t == nil || t.AEAD == nil {
+		return zx279133sec.ErrInvalidArg
+	}
+	return zx279133sec.OpenArenaBatch(t.AEAD, items)
+}
+
 func (t *trackedZXSecStream) finalize() {
 	_ = t.Close()
 }
@@ -834,11 +848,7 @@ func (m *zxsecSSMethod) DialConn(conn net.Conn, destination M.Socksaddr) (net.Co
 		tr.closeAll()
 		return nil, err
 	}
-	return &zxsecTrackedConn{
-		ExtendedConn: bufio.NewExtendedConn(ssConn),
-		raw:          ssConn,
-		tracker:      tr,
-	}, nil
+	return newZXSecSSFastConn(ssConn, tr), nil
 }
 
 func (m *zxsecSSMethod) DialEarlyConn(conn net.Conn, destination M.Socksaddr) net.Conn {
@@ -848,11 +858,7 @@ func (m *zxsecSSMethod) DialEarlyConn(conn net.Conn, destination M.Socksaddr) ne
 	tr := &zxsecConnAEADTracker{}
 	cloned := m.cloneWithTracker(tr)
 	ssConn := cloned.DialEarlyConn(conn, destination)
-	return &zxsecTrackedConn{
-		ExtendedConn: bufio.NewExtendedConn(ssConn),
-		raw:          ssConn,
-		tracker:      tr,
-	}
+	return newZXSecSSFastConn(ssConn, tr)
 }
 
 func (m *zxsecSSMethod) DialPacketConn(conn net.Conn) N.NetPacketConn {

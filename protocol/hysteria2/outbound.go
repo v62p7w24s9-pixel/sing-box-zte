@@ -132,6 +132,12 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		}
 	}
 	networkList := options.Network.Build()
+	streamRW := options.StreamReceiveWindow.Value()
+	connRW := options.ConnectionReceiveWindow.Value()
+	if streamRW == 0 && connRW == 0 {
+		streamRW = 512 * 1024
+		connRW = 1536 * 1024
+	}
 	client, err := hysteria2.NewClient(hysteria2.ClientOptions{
 		Context:            ctx,
 		Dialer:             outboundDialer,
@@ -152,8 +158,8 @@ func NewOutbound(ctx context.Context, router adapter.Router, logger log.ContextL
 		QUICOptions: qtls.QUICOptions{
 			IdleTimeout:             options.IdleTimeout.Build(),
 			KeepAlivePeriod:         options.KeepAlivePeriod.Build(),
-			StreamReceiveWindow:     options.StreamReceiveWindow.Value(),
-			ConnectionReceiveWindow: options.ConnectionReceiveWindow.Value(),
+			StreamReceiveWindow:     streamRW,
+			ConnectionReceiveWindow: connRW,
 			MaxConcurrentStreams:    options.MaxConcurrentStreams,
 			InitialPacketSize:       options.InitialPacketSize,
 			DisablePathMTUDiscovery: options.DisablePathMTUDiscovery,

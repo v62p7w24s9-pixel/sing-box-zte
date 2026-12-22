@@ -8,6 +8,8 @@ import (
 
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
+
+	"zte/zx279133sec"
 )
 
 const directOffloadPlatformSupported = true
@@ -22,6 +24,10 @@ func openDefaultNFTTransport() (nftBatchTransport, error) {
 		return nil, err
 	}
 	return &linuxNFTBatchConn{conn: c}, nil
+}
+
+func openDefaultNPUTransport() (npuBatchTransport, error) {
+	return zx279133sec.OpenNPUCtlDirect()
 }
 
 func (c *linuxNFTBatchConn) ExecuteBatch(msgs []netlink.Message) error {

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/mdlayher/netlink"
+
+	"zte/zx279133sec"
 )
 
 const (
@@ -22,6 +24,7 @@ const (
 
 	directOffloadRefreshTTL = 15 * time.Minute
 	directOffloadSetTimeout = 30 * time.Minute
+	npuDirectHTTimeoutSec   = uint16(30 * 60)
 
 	directOffloadBackoffMissing = 2 * time.Second
 	directOffloadBackoffFull    = 15 * time.Second
@@ -49,27 +52,40 @@ const (
 )
 
 // DirectOffloadTelemetry exposes runtime counters for dynamic DIRECT Real-IP
-// offload to `inet prism @dynamic_direct_v4/@dynamic_direct_v6` (NPU zte_nppt).
+// dual-channel offload to NPU `tun_direct_ht` (0x0e) + `inet prism @dynamic_direct_v4/@dynamic_direct_v6`.
 type DirectOffloadTelemetry struct {
-	Supported      bool   `json:"supported"`
-	ActiveEntries  int    `json:"active_lru_entries"`
-	Candidates     uint64 `json:"candidates"`
-	Enqueued       uint64 `json:"enqueued"`
-	DedupSkipped   uint64 `json:"dedup_skipped"`
-	QueueDropped   uint64 `json:"queue_dropped"`
-	FilteredIP     uint64 `json:"filtered_ip"`
-	FilteredRule   uint64 `json:"filtered_rule"`
-	LRUEvictions   uint64 `json:"lru_evictions"`
-	BatchesSent    uint64 `json:"batches_sent"`
-	ElementsSynced uint64 `json:"elements_synced"`
-	NetlinkErrors  uint64 `json:"netlink_errors"`
-	BackoffSkips   uint64 `json:"backoff_skips"`
+	Supported           bool   `json:"supported"`
+	ActiveEntries       int    `json:"active_lru_entries"`
+	Candidates          uint64 `json:"candidates"`
+	Enqueued            uint64 `json:"enqueued"`
+	DedupSkipped        uint64 `json:"dedup_skipped"`
+	QueueDropped        uint64 `json:"queue_dropped"`
+	FilteredIP          uint64 `json:"filtered_ip"`
+	FilteredRule        uint64 `json:"filtered_rule"`
+	LRUEvictions        uint64 `json:"lru_evictions"`
+	BatchesSent         uint64 `json:"batches_sent"`
+	ElementsSynced      uint64 `json:"elements_synced"`
+	NetlinkErrors       uint64 `json:"netlink_errors"`
+	BackoffSkips        uint64 `json:"backoff_skips"`
+	NPUBatchesSent      uint64 `json:"npu_batches_sent"`
+	NPUElementsSynced   uint64 `json:"npu_elements_synced"`
+	NPUIoctlErrors      uint64 `json:"npu_ioctl_errors"`
+	SQMTunnelQoSStamped uint64 `json:"sqm_tunnel_qos_stamped"`
 }
 
 // directIPKey is a 100% pointer-free (GC noscan) canonical 128-bit IP key.
 type directIPKey struct {
 	b   [16]byte
 	is6 bool
+}
+
+func (k directIPKey) toAddr() netip.Addr {
+	if k.is6 {
+		return netip.AddrFrom16(k.b)
+	}
+	var b4 [4]byte
+	copy(b4[:], k.b[:4])
+	return netip.AddrFrom4(b4)
 }
 
 func makeDirectIPKey(addr netip.Addr) directIPKey {
@@ -224,9 +240,15 @@ type nftBatchTransport interface {
 	Close() error
 }
 
+type npuBatchTransport interface {
+	PushDirectBatch(addrs []netip.Addr, ttlSec uint16) error
+	Close() error
+}
+
 type directOffloadManager struct {
 	supported bool
 	openConn  func() (nftBatchTransport, error)
+	openNPU   func() (npuBatchTransport, error)
 	nowFn     func() time.Time
 
 	lru   *directOffloadLRU
@@ -237,17 +259,20 @@ type directOffloadManager struct {
 	doneCh    chan struct{}
 	stopOnce  sync.Once
 
-	candidates     atomic.Uint64
-	enqueued       atomic.Uint64
-	dedupSkipped   atomic.Uint64
-	queueDropped   atomic.Uint64
-	filteredIP     atomic.Uint64
-	filteredRule   atomic.Uint64
-	lruEvictions   atomic.Uint64
-	batchesSent    atomic.Uint64
-	elementsSynced atomic.Uint64
-	netlinkErrors  atomic.Uint64
-	backoffSkips   atomic.Uint64
+	candidates        atomic.Uint64
+	enqueued          atomic.Uint64
+	dedupSkipped      atomic.Uint64
+	queueDropped      atomic.Uint64
+	filteredIP        atomic.Uint64
+	filteredRule      atomic.Uint64
+	lruEvictions      atomic.Uint64
+	batchesSent       atomic.Uint64
+	elementsSynced    atomic.Uint64
+	netlinkErrors     atomic.Uint64
+	backoffSkips      atomic.Uint64
+	npuBatchesSent    atomic.Uint64
+	npuElementsSynced atomic.Uint64
+	npuIoctlErrors    atomic.Uint64
 }
 
 func newDirectOffloadManager(supported bool, refreshTTL time.Duration, openFn func() (nftBatchTransport, error)) *directOffloadManager {
@@ -262,10 +287,22 @@ func newDirectOffloadManager(supported bool, refreshTTL time.Duration, openFn fu
 	}
 }
 
-var defaultDirectOffload = newDirectOffloadManager(
+func newDualDirectOffloadManager(
+	supported bool,
+	refreshTTL time.Duration,
+	openNFTFn func() (nftBatchTransport, error),
+	openNPUFn func() (npuBatchTransport, error),
+) *directOffloadManager {
+	m := newDirectOffloadManager(supported, refreshTTL, openNFTFn)
+	m.openNPU = openNPUFn
+	return m
+}
+
+var defaultDirectOffload = newDualDirectOffloadManager(
 	directOffloadPlatformSupported,
 	directOffloadRefreshTTL,
 	openDefaultNFTTransport,
+	openDefaultNPUTransport,
 )
 
 func directOffloadDisabledByEnv() bool {
@@ -518,14 +555,20 @@ func (m *directOffloadManager) runWorker() {
 	defer close(m.doneCh)
 
 	var (
-		conn         nftBatchTransport
-		backoffUntil time.Time
-		v4Batch      = make([]directIPKey, 0, directOffloadBatchMaxElems)
-		v6Batch      = make([]directIPKey, 0, directOffloadBatchMaxElems)
+		conn            nftBatchTransport
+		npuConn         npuBatchTransport
+		backoffUntil    time.Time
+		npuBackoffUntil time.Time
+		v4Batch         = make([]directIPKey, 0, directOffloadBatchMaxElems)
+		v6Batch         = make([]directIPKey, 0, directOffloadBatchMaxElems)
+		npuAddrs        = make([]netip.Addr, 0, directOffloadBatchMaxElems*2)
 	)
 	defer func() {
 		if conn != nil {
 			_ = conn.Close()
+		}
+		if npuConn != nil {
+			_ = npuConn.Close()
 		}
 	}()
 
@@ -569,6 +612,42 @@ func (m *directOffloadManager) runWorker() {
 		}
 
 		now := m.nowFn()
+
+		// Channel 1: Direct binary 0x0e ioctl into kernel NPU IDM RX tun_direct_ht (< 5 us, zero fork).
+		// Decoupled from Netlink backoff (FG-PRISM3-49) so NPU bypass stays active independently.
+		if m.openNPU != nil && (npuBackoffUntil.IsZero() || !now.Before(npuBackoffUntil)) {
+			if npuConn == nil {
+				c, err := m.openNPU()
+				if err != nil || c == nil {
+					m.npuIoctlErrors.Add(1)
+					npuBackoffUntil = now.Add(directOffloadBackoffMissing)
+				} else {
+					npuConn = c
+				}
+			}
+			if npuConn != nil {
+				npuAddrs = npuAddrs[:0]
+				for _, k := range v4Batch {
+					npuAddrs = append(npuAddrs, k.toAddr())
+				}
+				for _, k := range v6Batch {
+					npuAddrs = append(npuAddrs, k.toAddr())
+				}
+				if len(npuAddrs) > 0 {
+					if err := npuConn.PushDirectBatch(npuAddrs, npuDirectHTTimeoutSec); err != nil {
+						m.npuIoctlErrors.Add(1)
+						_ = npuConn.Close()
+						npuConn = nil
+						npuBackoffUntil = now.Add(directOffloadBackoffMissing)
+					} else {
+						m.npuBatchesSent.Add(1)
+						m.npuElementsSynced.Add(uint64(len(npuAddrs)))
+					}
+				}
+			}
+		}
+
+		// Channel 2: Atomic NFNL_SUBSYS_NFTABLES batch into inet prism @dynamic_direct_v4/v6.
 		if !backoffUntil.IsZero() && now.Before(backoffUntil) {
 			if len(v4Batch) > 0 {
 				m.lru.clearPushStamp(v4Batch...)
@@ -725,19 +804,23 @@ func buildNFTSetElemBatch(tableName, setName string, keys []directIPKey, timeout
 
 func (m *directOffloadManager) snapshot() DirectOffloadTelemetry {
 	return DirectOffloadTelemetry{
-		Supported:      m.supported && !directOffloadDisabledByEnv(),
-		ActiveEntries:  m.lru.len(),
-		Candidates:     m.candidates.Load(),
-		Enqueued:       m.enqueued.Load(),
-		DedupSkipped:   m.dedupSkipped.Load(),
-		QueueDropped:   m.queueDropped.Load(),
-		FilteredIP:     m.filteredIP.Load(),
-		FilteredRule:   m.filteredRule.Load(),
-		LRUEvictions:   m.lruEvictions.Load(),
-		BatchesSent:    m.batchesSent.Load(),
-		ElementsSynced: m.elementsSynced.Load(),
-		NetlinkErrors:  m.netlinkErrors.Load(),
-		BackoffSkips:   m.backoffSkips.Load(),
+		Supported:           m.supported && !directOffloadDisabledByEnv(),
+		ActiveEntries:       m.lru.len(),
+		Candidates:          m.candidates.Load(),
+		Enqueued:            m.enqueued.Load(),
+		DedupSkipped:        m.dedupSkipped.Load(),
+		QueueDropped:        m.queueDropped.Load(),
+		FilteredIP:          m.filteredIP.Load(),
+		FilteredRule:        m.filteredRule.Load(),
+		LRUEvictions:        m.lruEvictions.Load(),
+		BatchesSent:         m.batchesSent.Load(),
+		ElementsSynced:      m.elementsSynced.Load(),
+		NetlinkErrors:       m.netlinkErrors.Load(),
+		BackoffSkips:        m.backoffSkips.Load(),
+		NPUBatchesSent:      m.npuBatchesSent.Load(),
+		NPUElementsSynced:   m.npuElementsSynced.Load(),
+		NPUIoctlErrors:      m.npuIoctlErrors.Load(),
+		SQMTunnelQoSStamped: zx279133sec.SQMTunnelQoSStampedCount(),
 	}
 }
 
@@ -753,6 +836,9 @@ func (m *directOffloadManager) resetCounters() {
 	m.elementsSynced.Store(0)
 	m.netlinkErrors.Store(0)
 	m.backoffSkips.Store(0)
+	m.npuBatchesSent.Store(0)
+	m.npuElementsSynced.Store(0)
+	m.npuIoctlErrors.Store(0)
 }
 
 func currentZXSecDirectOffloadStats() DirectOffloadTelemetry {

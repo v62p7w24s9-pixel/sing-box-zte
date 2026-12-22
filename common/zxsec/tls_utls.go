@@ -13,9 +13,16 @@ import (
 //go:linkname metacubexUTLS13NoAES github.com/metacubex/utls.defaultCipherSuitesTLS13NoAES
 var metacubexUTLS13NoAES []uint16
 
+//go:linkname metacubexUTLSPref github.com/metacubex/utls.cipherSuitesPreferenceOrder
+var metacubexUTLSPref []uint16
+
+//go:linkname metacubexUTLSPrefNoAES github.com/metacubex/utls.cipherSuitesPreferenceOrderNoAES
+var metacubexUTLSPrefNoAES []uint16
+
 var (
-	origMetacubexUTLS13  []uint16
-	origUTLSSaved        bool
+	origMetacubexUTLS13     []uint16
+	origMetacubexUTLSPrefNo []uint16
+	origUTLSSaved           bool
 )
 
 func resolveUTLSConnTarget(cur any) (reflect.Type, unsafe.Pointer, bool) {
@@ -38,11 +45,16 @@ func resolveUTLSConnTarget(cur any) (reflect.Type, unsafe.Pointer, bool) {
 func applyUTLS13AESPreferenceLocked(prefer bool, preferred []uint16) {
 	if !origUTLSSaved {
 		origMetacubexUTLS13 = append([]uint16(nil), metacubexUTLS13NoAES...)
+		origMetacubexUTLSPrefNo = append([]uint16(nil), metacubexUTLSPrefNoAES...)
 		origUTLSSaved = true
 	}
 	if prefer {
 		metacubexUTLS13NoAES = append([]uint16(nil), preferred...)
+		if len(metacubexUTLSPref) > 0 {
+			metacubexUTLSPrefNoAES = append([]uint16(nil), metacubexUTLSPref...)
+		}
 	} else {
 		metacubexUTLS13NoAES = append([]uint16(nil), origMetacubexUTLS13...)
+		metacubexUTLSPrefNoAES = append([]uint16(nil), origMetacubexUTLSPrefNo...)
 	}
 }
