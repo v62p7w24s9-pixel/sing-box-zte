@@ -120,14 +120,20 @@ func NewClientWithOptions(options ClientOptions) (Config, error) {
 		options.Options.KernelTx = false
 		options.Options.KernelRx = false
 	} else {
+		autoKTLS := shouldAutoEnableKTLSTX(options)
 		if !options.KTLSCompatible && options.Options.KernelTx && options.Logger != nil {
 			options.Logger.Warn("enabling kTLS TX in current scenarios will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_tx")
 		}
-		if options.Options.KernelRx && options.Logger != nil {
+		if options.Options.KernelRx && !autoKTLS && options.Logger != nil {
 			options.Logger.Warn("enabling kTLS RX will definitely reduce performance, please checkout https://sing-box.sagernet.org/configuration/shared/tls/#kernel_rx")
 		}
-		if !options.Options.KernelTx && shouldAutoEnableKTLSTX(options) {
-			options.Options.KernelTx = true
+		if autoKTLS {
+			if !options.Options.KernelTx {
+				options.Options.KernelTx = true
+			}
+			if !options.Options.KernelRx {
+				options.Options.KernelRx = true
+			}
 		}
 	}
 	switch options.Options.Engine {

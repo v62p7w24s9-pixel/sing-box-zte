@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	zteNPUCtlDevPathNNP    = "/dev/nnp"
 	zteNPUCtlDevPath       = "/dev/zx279133-ctl"
 	zteNPUCtlVersion       = 2
 	zteNPUTunOpSetCmd      = 1
@@ -179,9 +180,12 @@ func syncNPUTunDevice(cmd string) error {
 }
 
 func syncNPUTunDeviceIoctl(cmd string) error {
-	fd, err := syscall.Open(zteNPUCtlDevPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(zteNPUCtlDevPathNNP, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return err
+		fd, err = syscall.Open(zteNPUCtlDevPath, syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
 	}
 	defer syscall.Close(fd)
 

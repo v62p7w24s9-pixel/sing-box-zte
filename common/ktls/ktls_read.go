@@ -70,7 +70,10 @@ func (c *Conn) readRecord() error {
 		return err
 	}
 
-	if len(data) > maxPlaintext {
+	// In kernel TLS RX mode, Linux tls_sw_recvmsg enforces per-record maxPlaintext
+	// (returning EMSGSIZE on overflow) and coalesces consecutive ApplicationData
+	// records into one recvmsg buffer up to ktlsRXBatchSize.
+	if len(data) > maxPlaintext && !(c.kernelRx && typ == recordTypeApplicationData) {
 		return c.rawConn.In.SetErrorLocked(c.sendAlert(alertRecordOverflow))
 	}
 

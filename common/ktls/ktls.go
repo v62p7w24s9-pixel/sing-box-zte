@@ -145,15 +145,12 @@ func (c *Conn) NeedHandshakeForRead() bool {
 }
 
 func (c *Conn) SyscallConnForRead() syscall.RawConn {
-	if !c.kernelRx || c.hasPendingInput.Load() {
-		return nil
-	}
-	if !*c.rawConn.IsClient {
-		c.logger.WarnContext(c.ctx, "ktls: RX splice is unavailable on the server size, since it will cause an unknown failure")
-		return nil
-	}
-	c.logger.DebugContext(c.ctx, "ktls: RX splice requested")
-	return c.rawSyscallConn
+	// Disable kernel RX splice: sing@v0.9.7 common/bufio/splice_linux.go:72
+	// unconditionally wraps err with E.Cause(err, "splice read") even after
+	// HandleSyscallReadError clears err to nil on a post-handshake TLS 1.3
+	// control record (NewSessionTicket / KeyUpdate), triggering a fatal panic.
+	// RX continues to run kernel SOL_TLS decryption via WaitReadBuffer() recvmsg.
+	return nil
 }
 
 func (c *Conn) HandleSyscallReadError(inputErr error) ([]byte, error) {

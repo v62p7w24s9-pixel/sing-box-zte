@@ -329,11 +329,12 @@ func (c *Conn) resetupRX() error {
 }
 
 func (c *Conn) readKernelRecord() (uint8, []byte, error) {
-	if c.rawConn.RawInput.Len() < maxPlaintext {
-		c.rawConn.RawInput.Grow(maxPlaintext - c.rawConn.RawInput.Len())
+	const ktlsRXBatchSize = 65536
+	if c.rawConn.RawInput.Len() < ktlsRXBatchSize {
+		c.rawConn.RawInput.Grow(ktlsRXBatchSize - c.rawConn.RawInput.Len())
 	}
 
-	data := c.rawConn.RawInput.Bytes()[:maxPlaintext]
+	data := c.rawConn.RawInput.Bytes()[:ktlsRXBatchSize]
 
 	// cmsg for record type
 	buffer := make([]byte, unix.CmsgSpace(1))

@@ -33,13 +33,14 @@ type zxsecSSFastConn struct {
 	txDst     io.Writer
 	txDstRaw  syscall.RawConn
 
-	rxMu     sync.Mutex
-	rxReady  bool
-	rxFailed bool
-	rxArena  *zx279133sec.SSArenaReader
-	rxNonce  []byte
-	rxSrc    io.Reader
-	rxSrcRaw syscall.RawConn
+	rxMu            sync.Mutex
+	rxReady         bool
+	rxFailed        bool
+	rxArena         *zx279133sec.SSArenaReader
+	rxNonce         []byte
+	rxSrc           io.Reader
+	rxSrcRaw        syscall.RawConn
+	readWaitOptions N.ReadWaitOptions
 }
 
 func newZXSecSSFastConn(ssConn net.Conn, tr *zxsecConnAEADTracker) net.Conn {
@@ -302,4 +303,41 @@ func (c *zxsecSSFastConn) ReadBuffer(buffer *buf.Buffer) error {
 		buffer.Extend(n)
 	}
 	return err
+}
+
+func (c *zxsecSSFastConn) InitializeReadWaiter(options N.ReadWaitOptions) (needCopy bool) {
+	c.readWaitOptions = options
+	return false
+}
+
+func (c *zxsecSSFastConn) WaitReadBuffer() (*buf.Buffer, error) {
+	c.rxMu.Lock()
+	defer c.rxMu.Unlock()
+
+	if !c.rxReady && !c.tryBindRXLocked() {
+		buffer := c.readWaitOptions.NewBuffer()
+		err := c.ExtendedConn.ReadBuffer(buffer)
+		if err != nil {
+			buffer.Release()
+			return nil, err
+		}
+		c.tryBindRXLocked()
+		c.readWaitOptions.PostReturn(buffer)
+		return buffer, nil
+	}
+
+	// 64 KiB read buffer holds full 65500B/65535B SS-2022 frames and multi-chunk
+	// classic SS bursts in one buffer: zero swBuf/plainStash copy and 64 KiB GSO writes.
+	buffer := c.readWaitOptions.NewBufferSize(65536)
+	n, err := c.rxArena.ReadInto(c.rxNonce, buffer.FreeBytes(), c.rxSrc, c.rxSrcRaw)
+	if n > 0 {
+		buffer.Extend(n)
+		c.readWaitOptions.PostReturn(buffer)
+		return buffer, nil
+	}
+	buffer.Release()
+	if err == nil {
+		return nil, io.EOF
+	}
+	return nil, err
 }
