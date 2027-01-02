@@ -36,6 +36,13 @@ func zxsecSetBackend(b zxsecBackend) {
 	zxsecMu.Unlock()
 }
 
+func zxsecAnyHardwareActive() bool {
+	if (zx279133sec.DisabledByEnv() || zxsecDisabled.Load()) && !zx279133sec.FPGAOffloadEnabled() {
+		return false
+	}
+	return zxsecGetBackend() != nil || zx279133sec.FPGAAvailable()
+}
+
 func zxsecGetBackend() zxsecBackend {
 	zxsecMu.RLock()
 	b := zxsecActiveBE
@@ -48,6 +55,7 @@ func clearZXSecHooks() {
 	zx279133sec.ReleaseTLSSessionHook = nil
 	zx279133sec.WrapSSMethodHook = nil
 	zx279133sec.NewAESGCMHook = nil
+	zx279133sec.NewChaCha20Poly1305Hook = nil
 	zx279133sec.NewAESCCMHook = nil
 	zx279133sec.NewAESCTRHook = nil
 	zx279133sec.NewAESCBCHook = nil
@@ -60,7 +68,7 @@ func initZXSecWithOpener(openFn func() (zxsecBackend, error)) {
 	zx279133sec.TelemetrySnapshotHook = buildZXSecFullTelemetry
 	zx279133sec.ResetTelemetryHook = resetZXSecCounters
 
-	if zx279133sec.DisabledByEnv() {
+	if zx279133sec.DisabledByEnv() && !zx279133sec.FPGAOffloadEnabled() {
 		zxsecDisabled.Store(true)
 		zxsecSetBackend(nil)
 		zx279133sec.OnApplyConfigHook = nil
@@ -80,12 +88,20 @@ func initZXSecWithOpener(openFn func() (zxsecBackend, error)) {
 		return
 	}
 
-	backend, err := openFn()
-	if err != nil || backend == nil {
+	var backend zxsecBackend
+	var err error
+	if !zx279133sec.DisabledByEnv() {
+		backend, err = openFn()
+		if err != nil {
+			backend = nil
+		}
+	}
+	fpgaOK := zx279133sec.FPGAAvailable()
+	if backend == nil && !fpgaOK {
 		zxsecSetBackend(nil)
 		clearZXSecHooks()
 		setZXSecTLS13AESPreferred(false)
-		log.Debug(fmt.Sprintf("[ZXSEC] %s unavailable (%v), falling back to software crypto", zx279133sec.DevPath, err))
+		log.Debug(fmt.Sprintf("[ZXSEC] %s & fpga0 unavailable (%v), falling back to software crypto", zx279133sec.DevPath, err))
 		return
 	}
 
@@ -94,12 +110,20 @@ func initZXSecWithOpener(openFn func() (zxsecBackend, error)) {
 	zx279133sec.ReleaseTLSSessionHook = releaseZXSecTLSSession
 	zx279133sec.WrapSSMethodHook = wrapZXSecSSMethod
 	zx279133sec.NewAESGCMHook = newTrackedZXSecAESGCM
+	zx279133sec.NewChaCha20Poly1305Hook = newTrackedZXSecChaCha20
 	zx279133sec.NewAESCCMHook = newTrackedZXSecAESCCM
 	zx279133sec.NewAESCTRHook = newTrackedZXSecAESCTR
 	zx279133sec.NewAESCBCHook = newTrackedZXSecAESCBC
 	zx279133sec.NewHMACSHA256Hook = newTrackedZXSecHMACSHA256
 	zx279133sec.HardwareAESPreferredHook = zxsecHardwareAESPreferred
 
+	if backend == nil {
+		setZXSecTLS13AESPreferred(true)
+		fpgaSnap := zx279133sec.SnapshotFPGATelemetry()
+		log.Info(fmt.Sprintf("[ZXSEC] Artix-7 FPGA Mode B active (SEC offline): iface=%s policy=%s magic=%s max_slots=%d",
+			fpgaSnap.Iface, fpgaSnap.Policy, fpgaSnap.MagicVerHex, fpgaSnap.MaxSlots))
+		return
+	}
 	info := backend.Info()
 	preferAES := (info.AlgMask & ((uint64(1) << zx279133sec.AlgAES128GCM) | (uint64(1) << zx279133sec.AlgAES256GCM))) != 0
 	setZXSecTLS13AESPreferred(preferAES)
