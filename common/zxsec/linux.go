@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"unsafe"
 
@@ -57,7 +58,26 @@ type realZXSecBackend struct {
 	dev *zx279133sec.Device
 }
 
+func isReadOnlySingBoxCLI() bool {
+	if len(os.Args) < 2 || strings.HasSuffix(os.Args[0], ".test") {
+		return false
+	}
+	switch os.Args[1] {
+	case "version", "check", "format", "generate", "help", "completion", "-v", "--version", "-h", "--help":
+		return true
+	}
+	for _, a := range os.Args[1:] {
+		if a == "-v" || a == "--version" || a == "-h" || a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
 func init() {
+	if isReadOnlySingBoxCLI() {
+		return
+	}
 	initZXSecWithOpener(openPlatformZXSecBackend)
 }
 
